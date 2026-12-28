@@ -93,15 +93,15 @@ function toTurns(messages) {
   for (const m of messages) if (m.role === 'user') turns.push({ question: m.content, steps: [] }); else Object.assign(turns.at(-1), { text: m.content, done: true, ...m.meta });
   return turns;
 }
-const HOW = { claude: 'Written by Claude from the records below', saved: 'Prepared example answer, checked against the records below', evidence: 'Matching records, not a written answer' };
+const HOW = { claude: 'Written by Claude from the records below', saved: 'Prepared example answer, checked against the records below', 'built-in': 'Written by the built-in answer engine from the records below' };
 
 function drawTurn(t, i) {
   const body = h('div.answer', {}, t.text ? rich(t.text) : h('p.soft', { role: 'status' }, t.steps.length ? t.steps.at(-1) + '…' : t.records ? `Reading ${plural(t.records.length, 'record')}…` : 'Searching the four systems…'));
   const used = t.cited || [...(t.text || '').matchAll(/\[\[([^\[\]]+)\]\]/g)].map(m => m[1]);
   return h('article.turn', { id: 'turn' + i }, h('div.said', {}, h('h2', {}, t.question), t.note && h('p.note', {}, t.note), body,
     t.error && h('p.note', { role: 'alert' }, t.error),
-    t.done && h('div.meta', {}, h('span', {}, HOW[t.mode]), t.rejected?.length ? h('span', {}, `${plural(t.rejected.length, 'source')} removed because it was never read`) : '',
-      mode === 'static' && me.claude && t.mode === 'saved' && h('button.btn', { onclick: () => { const q = t.question; thread.turns.splice(i, 1); send(q, true); } }, 'Ask Claude live'))),
+    t.done && h('div.meta', {}, h('span', {}, HOW[t.mode]), t.rejected?.length ? h('span', {}, `${plural(t.rejected.length, 'source')} removed because the answer never read ${t.rejected.length === 1 ? 'it' : 'them'}`) : '',
+      mode === 'static' && me.claude && t.mode !== 'claude' && h('button.btn', { onclick: () => { const q = t.question; thread.turns.splice(i, 1); send(q, true); } }, 'Ask Claude live'))),
     t.records?.length ? [h('div.maphead', {}, h('h3', {}, 'Where this answer comes from'), h('p.key', {}, h('span', {}, h('i.on'), 'Used'), h('span', {}, h('i'), 'Read, not used'))), lineMap(answerMap(t.records, used), 'Answer')] : '');
 }
 function drawThread() {
@@ -187,9 +187,9 @@ async function viewSources() {
 /* Quality */
 async function viewQuality() {
   const q = await api.quality();
-  main.replaceChildren(h('section.wrap', {}, h('h1', {}, 'Does it find the right records?'), h('p.lead.soft', {}, 'These test questions have known sources. The test runs each time you open this page. It checks the search step, not the wording of the answers.'),
-    h('div.figures', {}, h('div', {}, h('b', {}, `${q.found}/${q.needed}`), 'needed records found'), h('div', {}, h('b', {}, `${q.complete}/${q.cases.length}`), 'questions with every source'), h('div', {}, h('b', {}, q.leaks.length), `access leaks in ${q.checks.toLocaleString('en-US')} checks`)),
-    h('div.list', {}, q.cases.map(c => h('div', { style: 'flex-wrap:wrap' }, h('span.grow', { style: 'flex-basis:280px' }, h('strong', {}, c.question), h('br'), h('span.soft', {}, `Asked as ${c.user}. ${plural(c.read, 'record')} read.`)), h('span', {}, c.missing.length ? h('span.flag', {}, 'Missed ' + c.missing.join(', ')) : `${c.found} of ${c.needs.length} found`))))));
+  main.replaceChildren(h('section.wrap', {}, h('h1', {}, 'Does it answer correctly?'), h('p.lead.soft', {}, 'Every test question has known sources and facts that the answer must state. The test runs on the built-in answer engine each time you open this page.'),
+    h('div.figures', {}, h('div', {}, h('b', {}, `${q.found}/${q.needed}`), 'needed records found'), h('div', {}, h('b', {}, `${q.answered}/${q.cases.length}`), 'answers with the right facts'), h('div', {}, h('b', {}, q.leaks.length), `access leaks in ${q.checks.toLocaleString('en-US')} checks`)),
+    h('div.list', {}, q.cases.map(c => h('div', { style: 'flex-wrap:wrap' }, h('span.grow', { style: 'flex-basis:280px' }, h('strong', {}, c.question), h('br'), h('span.soft', {}, `Asked as ${c.user}. ${plural(c.read, 'record')} read.`)), h('span', {}, c.missing.length ? h('span.flag', {}, 'Missed ' + c.missing.join(', ')) : c.unsaid.length ? h('span.flag', {}, `Didn't say "${c.unsaid.join('", "')}"`) : 'Correct'))))));
 }
 
 /* Activity */

@@ -2,7 +2,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { betaTool } from '@anthropic-ai/sdk/helpers/beta/json-schema';
 
-const failed = (message, cause) => Object.assign(new Error(message, { cause }), { userMessage: message + ' This shows the matching records instead.' });
+const failed = (message, cause) => Object.assign(new Error(message, { cause }), { userMessage: message + ' The built-in answer engine wrote this instead.' });
 
 export function claudeModel({ client = new Anthropic(), model = process.env.CLAUDE_MODEL || 'claude-opus-5-6', effort = process.env.CLAUDE_EFFORT || 'medium' } = {}) {
   return async ({ system, messages, tools, onText }) => {

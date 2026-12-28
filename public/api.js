@@ -57,7 +57,7 @@ async function makeStatic() {
       return truncated ? text + '\n\nThis answer was cut short.' : text;
     } catch (x) {
       if (['not_granted', 'sampling_disabled', 'not_declared', 'capability_disabled'].includes(x.code)) blocked = true;
-      throw { userMessage: (WHY[x.code] || 'Claude could not answer just now.') + ' This shows the matching records instead.' };
+      throw { userMessage: (WHY[x.code] || 'Claude could not answer just now.') + ' The built-in answer engine wrote this instead.' };
     }
   };
   return {
@@ -69,7 +69,7 @@ async function makeStatic() {
     search: async q => brain.search(user, q, { limit: 12 }).map(h => ({ ...h.record, score: h.score })),
     sources: async () => Object.entries(LABEL).map(([id, [label, format]]) => ({ id, label, format, records: brain.records.filter(r => r.source === id).length, last: { at: syncedAt } })),
     addDocument: async ({ title, text, groups }) => {
-      const id = 'DOC-' + (Math.max(...raw.docs.map(d => Number(d.meta.id.slice(4)))) + 1);
+      const id = 'DOC-' + String(raw.docs.length + 1).padStart(2, '0');
       raw.docs.push({ meta: { id, title, date: brain.asOf, groups: groups === 'all' ? 'all' : user.groups[0], status: 'current' }, body: text });
       brain = createBrain(raw);
       return { id, sections: brain.records.filter(r => r.fields.document === id).length };
@@ -79,7 +79,7 @@ async function makeStatic() {
     async *ask({ question, conversation, signal, live }) {
       const id = conversation || crypto.randomUUID(), history = talks.get(id) || [];
       yield { type: 'conversation', id };
-      for await (const x of ask({ brain, company: raw.company, user, question, history, saved: raw.examples, preferSaved: !live, model: sample && !blocked ? model(signal) : null })) {
+      for await (const x of ask({ brain, company: raw.company, user, question, history, saved: raw.examples, model: live && sample && !blocked ? model(signal) : null })) {
         if (x.type === 'done') talks.set(id, [...history, { role: 'user', content: question }, { role: 'assistant', content: x.text }]);
         yield x;
       }

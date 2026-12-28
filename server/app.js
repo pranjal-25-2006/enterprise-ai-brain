@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { openDb, audit, now, transaction } from './db.js';
-import { KINDS, loadRaw, store, syncAll } from './sync.js';
+import { openDb, audit, sha } from './db.js';
+import { KINDS, loadRaw, pullAll, store, syncAll } from './sync.js';
 import { connectors as fileConnectors, loadCompany } from './connectors/files.js';
 import { seedUsers, login, logout, currentUser, cookie, limiter } from './auth.js';
 import { createBrain } from '../core/brain.js';
@@ -15,46 +15,55 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
-export function createApp({ dbFile, dataDir = path.join(ROOT, 'data'), model = null, password = 'kestrel-demo', ingestToken = '', secureCookie = false } = {}) {
-  const db = openDb(dbFile), company = loadCompany(dataDir), connectors = fileConnectors(dataDir);
+export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT, 'data'), model = null, password = 'kestrel-demo', ingestToken = '', secureCookie = false } = {}) {
+  const db = await openDb(databaseUrl, schema), company = loadCompany(dataDir), connectors = fileConnectors(dataDir);
   const json = f => JSON.parse(fs.readFileSync(path.join(dataDir, f), 'utf8'));
   const saved = json('examples.json'), golden = json('quality.json');
-  seedUsers(db, company.users, password);
-  let brain;
-  const rebuild = () => { brain = createBrain(loadRaw(db, company)); };
-  const sync = userId => { const r = syncAll(db, connectors); rebuild(); audit(db, userId, 'sync', r); return r; };
-  sync(null);
+  await seedUsers(db, company.users, password);
+
+  // Changes to the records run one at a time, so the search index always matches the database.
+  let brain, lastPull = '', queue = Promise.resolve();
+  const oneAtATime = work => { const run = queue.then(work); queue = run.catch(() => {}); return run; };
+  const sync = (userId, { onlyIfChanged = false } = {}) => oneAtATime(async () => {
+    const pulled = pullAll(connectors), print = sha(JSON.stringify(pulled));
+    if (onlyIfChanged && print === lastPull) return;
+    const results = await syncAll(db, pulled);
+    brain = createBrain(await loadRaw(db, company));
+    await audit(db, userId, 'sync', results);
+    lastPull = results.some(r => r.error) ? '' : print;
+  });
+  await sync(null);
 
   const loginLimit = limiter(10, 60e3), askLimit = limiter(20, 60e3);
   const exec = user => { if (!user.groups.includes('exec')) throw fail(403, 'Only leadership can do this.'); };
 
-  const findings = user => {
-    const state = new Map(db.prepare('SELECT f.*, u.name FROM finding_state f JOIN users u ON u.id = f.user_id').all().map(s => [s.finding_id, s]));
+  const findings = async user => {
+    const state = new Map((await db.all('SELECT f.finding_id, f.status, f.at, u.name FROM {finding_state} f JOIN {users} u ON u.id = f.user_id')).map(s => [s.finding_id, s]));
     return brain.signalsFor(user).map(s => { const x = state.get(s.id); return { ...s, handled: x?.status === 'handled' ? { by: x.name, at: x.at } : null }; });
   };
-  const sources = () => Object.entries(connectors).map(([id, c]) => ({
-    id, label: c.label, format: c.format, records: brain.records.filter(r => r.source === id).length,
-    last: db.prepare('SELECT at, added, updated, removed, error FROM sync_runs WHERE system = ? ORDER BY id DESC LIMIT 1').get(id)
-  }));
-  const conversation = (user, id) => {
-    const c = db.prepare('SELECT * FROM conversations WHERE id = ? AND user_id = ?').get(id, user.id);
+  const sources = async () => {
+    const last = new Map((await db.all('SELECT DISTINCT ON (system) system, at, added, updated, removed, error FROM {sync_runs} ORDER BY system, id DESC')).map(r => [r.system, r]));
+    return Object.entries(connectors).map(([id, c]) => ({ id, label: c.label, format: c.format, records: brain.records.filter(r => r.source === id).length, last: last.get(id) }));
+  };
+  const conversation = async (user, id) => {
+    const c = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && await db.get('SELECT id, title, updated_at FROM {conversations} WHERE id = $1 AND user_id = $2', id, user.id);
     if (!c) throw fail(404, 'Conversation not found.');
-    return { ...c, messages: db.prepare('SELECT role, content, meta FROM messages WHERE conversation_id = ? ORDER BY id').all(id).map(m => ({ ...m, meta: JSON.parse(m.meta) })) };
+    return { ...c, messages: await db.all('SELECT role, content, meta FROM {messages} WHERE conversation_id = $1 ORDER BY id', id) };
   };
 
   // [method, pattern, handler, isPublic]
   const routes = [
     ['GET', /^\/api\/health$/, () => ({ ok: true, records: brain.records.length }), true],
     ['GET', /^\/api\/login$/, () => ({ company: company.name, users: company.users.map(({ id, name, title }) => ({ id, name, title })) }), true],
-    ['POST', /^\/api\/login$/, ({ body, req, res }) => {
+    ['POST', /^\/api\/login$/, async ({ body, req, res }) => {
       if (!loginLimit(req.socket.remoteAddress)) throw fail(429, 'Too many tries. Wait a minute.');
-      const token = login(db, String(body.user || ''), String(body.password || ''));
-      audit(db, null, token ? 'login' : 'login failed', { user: String(body.user || '').slice(0, 60) });
+      const token = await login(db, String(body.user || ''), String(body.password || ''));
+      await audit(db, null, token ? 'login' : 'login failed', { user: String(body.user || '').slice(0, 60) });
       if (!token) throw fail(401, 'Wrong name or password.');
       res.setHeader('Set-Cookie', cookie(token, secureCookie));
       return { ok: true };
     }, true],
-    ['POST', /^\/api\/logout$/, ({ req, res }) => { logout(db, req); res.setHeader('Set-Cookie', cookie('', secureCookie)); return { ok: true }; }],
+    ['POST', /^\/api\/logout$/, async ({ req, res }) => { await logout(db, req); res.setHeader('Set-Cookie', cookie('', secureCookie)); return { ok: true }; }],
     ['POST', /^\/api\/ingest$/, ({ req, body }) => {
       const given = Buffer.from((req.headers.authorization || '').replace(/^Bearer /, '')), want = Buffer.from(ingestToken);
       if (!ingestToken || given.length !== want.length || !crypto.timingSafeEqual(given, want)) throw fail(401, 'Bad or missing ingest token.');
@@ -63,65 +72,65 @@ export function createApp({ dbFile, dataDir = path.join(ROOT, 'data'), model = n
       return ingest(system, { [kind]: rows }, 'api', null);
     }, true],
 
-    ['GET', /^\/api\/me$/, ({ user }) => ({
+    ['GET', /^\/api\/me$/, async ({ user }) => ({
       mode: 'server', claude: Boolean(model), company: company.name, asOf: brain.asOf, user, counts: brain.counts(user), examples: saved.filter(s => s.user === user.id).map(s => s.question),
-      openFindings: findings(user).filter(f => !f.handled).length
+      openFindings: (await findings(user)).filter(f => !f.handled).length
     })],
     ['GET', /^\/api\/findings$/, ({ user }) => findings(user)],
-    ['POST', /^\/api\/findings$/, ({ user, body }) => {
-      const s = findings(user).find(x => x.id === body.id);
+    ['POST', /^\/api\/findings$/, async ({ user, body }) => {
+      const s = (await findings(user)).find(x => x.id === body.id);
       if (!s) throw fail(404, 'Finding not found.');
-      db.prepare('INSERT INTO finding_state (finding_id, status, user_id, at) VALUES (?, ?, ?, ?) ON CONFLICT (finding_id) DO UPDATE SET status = excluded.status, user_id = excluded.user_id, at = excluded.at').run(s.id, body.handled ? 'handled' : 'open', user.id, now());
-      audit(db, user.id, body.handled ? 'finding handled' : 'finding reopened', { finding: s.title });
+      await db.all('INSERT INTO {finding_state} (finding_id, status, user_id) VALUES ($1, $2, $3) ON CONFLICT (finding_id) DO UPDATE SET status = excluded.status, user_id = excluded.user_id, at = now()', s.id, body.handled ? 'handled' : 'open', user.id);
+      await audit(db, user.id, body.handled ? 'finding handled' : 'finding reopened', { finding: s.title });
       return findings(user);
     }],
     ['GET', /^\/api\/companies$/, ({ user }) => brain.companyList(user)],
     ['GET', /^\/api\/companies\/([^/]+)$/, ({ user, args }) => brain.company(user, args[0]) || missing()],
-    ['GET', /^\/api\/records\/([^/]+)$/, ({ user, args }) => {
+    ['GET', /^\/api\/records\/([^/]+)$/, async ({ user, args }) => {
       const r = brain.record(user, args[0]) || missing();
-      audit(db, user.id, 'record opened', { id: r.id });
+      await audit(db, user.id, 'record opened', { id: r.id });
       return r;
     }],
     ['GET', /^\/api\/search$/, ({ user, url }) => brain.search(user, (url.searchParams.get('q') || '').slice(0, 300), { limit: 12 }).map(h => ({ ...h.record, score: h.score }))],
     ['GET', /^\/api\/sources$/, () => sources()],
-    ['POST', /^\/api\/sync$/, ({ user }) => { sync(user.id); return sources(); }],
-    ['POST', /^\/api\/documents$/, ({ user, body }) => {
-      const title = String(body.title || '').trim().slice(0, 140), text = String(body.text || '').trim();
+    ['POST', /^\/api\/sync$/, async ({ user }) => { await sync(user.id); return sources(); }],
+    ['POST', /^\/api\/documents$/, async ({ user, body }) => {
+      const title = String(body.title || '').replaceAll('\0', '').trim().slice(0, 140), text = String(body.text || '').replaceAll('\0', '').trim();
       if (!title || !text) throw fail(400, 'Add a title and some text.');
       if (text.length > 200000) throw fail(413, 'That document is too long. The limit is 200,000 characters.');
       const groups = body.groups === 'all' ? 'all' : user.groups[0];
-      const id = 'DOC-' + (Math.max(...brain.records.filter(r => r.fields.document).map(r => Number(r.fields.document.slice(4)))) + 1);
-      ingest('docs', { documents: [{ meta: { id, title, date: company.asOf, groups, status: 'current' }, body: text }] }, 'upload', user.id);
+      const id = 'DOC-' + crypto.randomInt(100000, 1000000);
+      await ingest('docs', { documents: [{ meta: { id, title, date: company.asOf, groups, status: 'current' }, body: text }] }, 'upload', user.id);
       return { id, sections: brain.records.filter(r => r.fields.document === id).length };
     }],
     ['GET', /^\/api\/quality$/, () => evaluate(brain, company.users, golden)],
-    ['GET', /^\/api\/activity$/, ({ user }) => {
+    ['GET', /^\/api\/activity$/, async ({ user }) => {
       exec(user);
-      return db.prepare('SELECT a.at, a.action, a.detail, u.name FROM audit a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 100').all().map(a => ({ ...a, detail: JSON.parse(a.detail) }));
+      return db.all('SELECT a.at, a.action, a.detail, u.name FROM {audit} a LEFT JOIN {users} u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 100');
     }],
-    ['GET', /^\/api\/conversations$/, ({ user }) => db.prepare('SELECT id, title, updated_at FROM conversations WHERE user_id = ? ORDER BY updated_at DESC LIMIT 30').all(user.id)],
+    ['GET', /^\/api\/conversations$/, ({ user }) => db.all('SELECT id, title, updated_at FROM {conversations} WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 30', user.id)],
     ['GET', /^\/api\/conversations\/([\w-]+)$/, ({ user, args }) => conversation(user, args[0])],
-    ['DELETE', /^\/api\/conversations\/([\w-]+)$/, ({ user, args }) => { conversation(user, args[0]); db.prepare('DELETE FROM conversations WHERE id = ?').run(args[0]); return { ok: true }; }],
+    ['DELETE', /^\/api\/conversations\/([\w-]+)$/, async ({ user, args }) => { await conversation(user, args[0]); await db.all('DELETE FROM {conversations} WHERE id = $1', args[0]); return { ok: true }; }],
     ['POST', /^\/api\/ask$/, answer]
   ];
   const missing = () => { throw fail(404, 'Not found, or outside your access.'); };
 
-  function ingest(system, rows, origin, userId) {
+  const ingest = (system, rows, origin, userId) => oneAtATime(async () => {
     // Build with the new rows before committing, so a malformed row is refused instead of breaking the index.
-    const count = transaction(db, () => {
-      const c = store(db, system, rows, { origin });
-      try { brain = createBrain(loadRaw(db, company)); } catch (e) { throw fail(400, 'Those rows could not be read: ' + e.message); }
-      return c;
+    let next;
+    const count = await db.transaction(async t => {
+      try { const c = await store(t, system, rows, { origin }); next = createBrain(await loadRaw(t, company)); await audit(t, userId, origin === 'upload' ? 'document added' : 'rows received', { system, ...c }); return c; }
+      catch (e) { throw e.code && !e.code.startsWith('22') ? e : fail(400, 'Those rows could not be read: ' + e.message); }   // database errors carry a code, class 22 means bad data
     });
-    audit(db, userId, origin === 'upload' ? 'document added' : 'rows received', { system, ...count });
+    brain = next;
     return count;
-  }
+  });
 
   async function answer({ user, body, res, req }) {
-    const question = String(body.question || '').trim();
+    const question = String(body.question || '').replaceAll('\0', '').trim();
     if (!question || question.length > 2000) throw fail(400, 'Ask a question of up to 2,000 characters.');
     if (!askLimit(user.id)) throw fail(429, 'Too many questions at once. Wait a minute.');
-    const history = body.conversation ? conversation(user, String(body.conversation)).messages.map(({ role, content }) => ({ role, content })) : [];
+    const history = body.conversation ? (await conversation(user, String(body.conversation))).messages.map(({ role, content }) => ({ role, content })) : [];
     const id = body.conversation ? String(body.conversation) : crypto.randomUUID();
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
     const send = e => { if (!res.destroyed) res.write(JSON.stringify(e) + '\n'); };
@@ -129,12 +138,11 @@ export function createApp({ dbFile, dataDir = path.join(ROOT, 'data'), model = n
     let last;
     try {
       for await (const e of ask({ brain, company, user, question, history, model, saved })) { last = e; send(e); }
-      transaction(db, () => {
-        db.prepare('INSERT INTO conversations (id, user_id, title, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET updated_at = excluded.updated_at').run(id, user.id, question.slice(0, 90), now());
-        const add = db.prepare('INSERT INTO messages (conversation_id, role, content, meta) VALUES (?, ?, ?, ?)');
-        add.run(id, 'user', question, '{}');
-        add.run(id, 'assistant', last.text, JSON.stringify({ mode: last.mode, note: last.note, cited: last.cited, records: last.records }));
-        audit(db, user.id, 'question', { question: question.slice(0, 200), answered_by: last.mode, read: last.records.length, cited: last.cited });
+      await db.transaction(async t => {
+        await t.all('INSERT INTO {conversations} (id, user_id, title) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET updated_at = now()', id, user.id, question.slice(0, 90));
+        await t.all("INSERT INTO {messages} (conversation_id, role, content, meta) VALUES ($1, 'user', $2, '{}')", id, question);
+        await t.all("INSERT INTO {messages} (conversation_id, role, content, meta) VALUES ($1, 'assistant', $2, $3)", id, last.text, JSON.stringify({ mode: last.mode, note: last.note, cited: last.cited, records: last.records }));
+        await audit(t, user.id, 'question', { question: question.slice(0, 200), answered_by: last.mode, read: last.records.length, cited: last.cited });
       });
     } catch (e) { console.error(e); send({ type: 'error', message: 'Something went wrong while answering. Try again.' }); }
     res.end();
@@ -167,7 +175,7 @@ export function createApp({ dbFile, dataDir = path.join(ROOT, 'data'), model = n
       if (!url.pathname.startsWith('/api/')) { if (req.method !== 'GET') throw fail(405, 'Method not allowed.'); return serveFile(res, url); }
       const route = routes.find(([m, p]) => m === req.method && p.test(url.pathname));
       if (!route) throw fail(404, 'No such endpoint.');
-      const user = currentUser(db, req);
+      const user = await currentUser(db, req);
       if (!route[3] && !user) throw fail(401, 'Sign in first.');
       const body = req.method === 'POST' ? await readBody(req) : {};
       const args = url.pathname.match(route[1]).slice(1).map(decodeURIComponent);
@@ -180,5 +188,5 @@ export function createApp({ dbFile, dataDir = path.join(ROOT, 'data'), model = n
       res.end(JSON.stringify({ error: e.status ? e.message : 'Something went wrong on the server.' }));
     }
   });
-  return { server, db, sync, get brain() { return brain; } };
+  return { server, db, sync, close: async () => { server.closeAllConnections(); server.close(); await queue; await db.close(); }, get brain() { return brain; } };
 }

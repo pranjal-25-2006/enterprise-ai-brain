@@ -11,7 +11,13 @@ const GROUPS = [
   ['discount', 'rebate'],
   ['order', 'orders', 'purchase'],
   ['stock', 'inventory', 'shortage'],
-  ['salary', 'pay', 'compensation'],
+  ['salary', 'compensation', 'wage'],
+  ['pay', 'payment', 'paid'],
+  ['backup', 'alternative', 'replacement', 'replaces', 'second'],
+  ['fall', 'fell', 'drop', 'down', 'decrease'],
+  ['require', 'requires', 'requirement', 'minimum'],
+  ['flight', 'travel', 'trip'],
+  ['fast', 'quick', 'response', 'hours'],
   ['renewal', 'renew', 'renewing'],
   ['holiday', 'leave', 'vacation'],
   ['penalty', 'charge', 'charges', 'fine'],
@@ -28,7 +34,9 @@ export function stem(w) {
 }
 
 const RELATED = new Map();
-for (const g of GROUPS) for (const w of g) RELATED.set(stem(w), [...new Set(g.map(stem))]);
+for (const g of GROUPS) for (const w of g) RELATED.set(stem(w), [...new Set([...(RELATED.get(stem(w)) || []), ...g.map(stem)])]);
+
+export const related = term => RELATED.get(term) || [];
 
 export function tokens(text) {
   const words = String(text).toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) || [];
@@ -47,7 +55,7 @@ export function queryTerms(text) {
   const terms = new Map();
   for (const t of tokens(text)) {
     terms.set(t, 1);
-    for (const r of RELATED.get(t) || []) if (!terms.has(r)) terms.set(r, 0.45);
+    for (const r of related(t)) if (!terms.has(r)) terms.set(r, 0.45);
   }
   return terms;
 }
@@ -66,16 +74,17 @@ export class Bm25 {
     for (const t of tf.keys()) this.df.set(t, (this.df.get(t) || 0) + 1);
   }
 
+  idf(term) { const df = this.df.get(term) || 0; return Math.log(1 + (this.docs.size - df + 0.5) / (df + 0.5)); }
+
   score(terms, id) {
     const doc = this.docs.get(id);
     if (!doc) return 0;
-    const n = this.docs.size, avg = this.total / n || 1;
+    const avg = this.total / this.docs.size || 1;
     let s = 0;
     for (const [t, w] of terms) {
       const f = doc.tf.get(t);
       if (!f) continue;
-      const df = this.df.get(t);
-      s += w * Math.log(1 + (n - df + 0.5) / (df + 0.5)) * (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * doc.length / avg));
+      s += w * this.idf(t) * (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * doc.length / avg));
     }
     return s;
   }

@@ -39,10 +39,27 @@ test('findings go away when the cause is fixed', () => {
   assert.ok(!ids.includes('discount:D-118') && !ids.includes('shortage:SO-2051'));
 });
 
-test('retrieval finds the known evidence and never leaks', () => {
+test('retrieval finds the known evidence, answers state the facts, and nothing leaks', () => {
   const q = evaluate(brain, raw.company.users, golden);
   assert.equal(q.leaks.length, 0);
   assert.ok(q.found / q.needed >= 0.95, `${q.found} of ${q.needed}`);
+  assert.ok(q.answered / q.cases.length >= 0.95, `${q.answered} of ${q.cases.length}`);
+});
+
+test('without a model, every answer is written from records the person can read', async () => {
+  for (const user of raw.company.users) for (const g of golden) {
+    const e = await last({ user, question: g.question });
+    assert.equal(e.mode, 'built-in');
+    assert.deepEqual(e.rejected, []);
+    for (const id of e.cited) assert.ok(canRead(user, brain.records.find(r => r.id === id)));
+  }
+});
+
+test('without a model, it says when it does not know', async () => {
+  const say = async (user, question) => (await last({ user: users[user], question })).text;
+  assert.match(await say('dev', 'What is our tax rate?'), /can't find/);
+  assert.match(await say('tom', 'What does Castellan owe us?'), /can't see any invoices/);
+  assert.ok(!(await say('tom', 'What is the salary range for account executives?')).includes('84,000'));
 });
 
 test('restricted files stay restricted', () => {
@@ -79,9 +96,16 @@ test('tools obey permissions and their records become citable', async () => {
   assert.deepEqual([e.mode, e.cited, e.rejected], ['claude', ['DOC-14.1'], ['INV-3251']]);
 });
 
-test('a failing model falls back to the records', async () => {
+test('a failing model falls back to the built-in answers', async () => {
   const e = await last({ user: users.dev, question: 'Who owes us money and is overdue?', model: async () => { throw new Error('x'); } });
-  assert.equal(e.mode, 'evidence');
+  assert.equal(e.mode, 'built-in');
   assert.match(e.text, /\$105,300/);
   assert.ok(e.note);
+});
+
+test('a follow-up keeps its topic, and a new subject drops it', async () => {
+  const history = [{ role: 'user', content: 'Will Brightwater get their pumps on time, and what can we do about it?' }, { role: 'assistant', content: '...' }];
+  const say = async question => (await last({ user: users.maya, question, history })).text;
+  assert.match(await say('Who is their contact?'), /Helen Marsh/);
+  assert.ok(!(await say('What does Magnor supply?')).includes('Brightwater'));
 });

@@ -1,5 +1,8 @@
-// Question in, cited answer out. The model is passed in, so the same flow runs on the server and in the static demo.
+// Question in, cited answer out. A model is optional: without one, compose.js writes the answer.
+// The same flow runs on the server and in the static demo.
+import { idsIn } from './entities.js';
 import { prettyDate } from './dates.js';
+import { compose } from './compose.js';
 
 export const rules = company => `You answer questions for staff at ${company.name} using the company's own records. Today is ${prettyDate(company.asOf)}.
 
@@ -67,32 +70,28 @@ export function checkCitations(text, readIds) {
   return { text: clean, cited: [...good], rejected: [...bad] };
 }
 
-// Used when no model is connected: the findings and passages, with no made-up prose.
-export function evidenceAnswer(evidence) {
-  const { signals, records, totals } = evidence;
-  if (!records.length) return "I can't see any records that match this question.";
-  const lines = totals.map(t => `- ${t.text} ${t.ids.map(id => `[[${id}]]`).join('')}`);
-  lines.push(...signals.map(s => `- ${s.title}. ${s.detail} ${s.action} ${s.evidence.map(id => `[[${id}]]`).join('')}`));
-  const covered = new Set([...signals, ...totals].flatMap(s => s.evidence || s.ids));
-  const rest = totals.length ? [] : records.filter(r => !covered.has(r.id)).slice(0, signals.length ? 2 : 4);
-  for (const r of rest) {
-    const body = r.source === 'mail' ? r.text.split('\n\n').slice(1).join(' ') : r.text;
-    lines.push(`- ${r.title}${r.fields.status === 'superseded' ? ' (no longer in force)' : ''}: ${body.replace(/\s+/g, ' ').slice(0, 260).trim()} [[${r.id}]]`);
-  }
-  return `${signals.length || totals.length ? 'Here is what the records show.' : 'These records match best.'}\n\n${lines.join('\n')}`;
+// The companies and record numbers a question names.
+const names = (brain, text) => [...brain.companiesIn(text).map(c => c.name), ...idsIn(text)];
+
+// "Who approves it?" needs the question before it. A question that names its own company or record does not.
+function refersBack(brain, question) {
+  if (names(brain, question).length) return false;
+  return question.split(/\s+/).length < 4 || /^(and|but|so|why|what about|how about)\b/i.test(question)
+    || /\b(it|its|that|they|them|their|those|these|he|she|him|her|this(?! (week|month|quarter|year)))\b/i.test(question)
+    || /\bthe (contract|agreement|order|deal|customer|supplier|invoice|price|delivery|kits?|pumps?)\b/i.test(question);
 }
 
-export async function* ask({ brain, company, user, question, history = [], model, saved = [], preferSaved = false }) {
-  const before = history.filter(m => m.role === 'user').at(-1)?.content || '';
-  const short = question.split(/\s+/).length < 9 || /\b(it|that|they|them|this)\b/i.test(question);
-  const evidence = brain.gather(user, before && short ? `${question} ${before}` : question);
+export async function* ask({ brain, company, user, question, history = [], model, saved = [] }) {
+  // A follow-up is read together with the last question that stood on its own.
+  const topic = refersBack(brain, question) ? history.filter(m => m.role === 'user' && !refersBack(brain, m.content)).at(-1)?.content || '' : '';
+  const evidence = brain.gather(user, `${question} ${topic}`.trim());
   const read = new Map(evidence.records.map(r => [r.id, r]));
   const slim = r => ({ id: r.id, source: r.source, type: r.type, title: r.title, date: r.date });
   yield { type: 'evidence', records: evidence.records.map(slim), signals: evidence.signals.map(s => s.title) };
 
-  let text = '', mode = 'evidence', note = '';
+  let text = '', mode = 'built-in', note = '';
   const example = !history.length && saved.find(s => s.question === question && s.user === user.id);
-  if (model && !(preferSaved && example)) {
+  if (model) {
     const queue = [];
     let wake = () => {};
     const push = e => { queue.push(e); wake(); };
@@ -104,10 +103,14 @@ export async function* ask({ brain, company, user, question, history = [], model
       if (queue.length) yield queue.shift();
       else await new Promise(r => { wake = r; });
     }
-    if (failure) { note = failure.userMessage || 'Claude could not answer just now, so this shows the matching records.'; text = ''; } else mode = 'claude';
+    if (failure) { note = failure.userMessage || 'Claude could not answer just now, so the built-in answer engine wrote this.'; text = ''; } else mode = 'claude';
   }
   if (!text && example) { text = example.answer; mode = 'saved'; }
-  if (!text) { text = evidenceAnswer(evidence); mode = 'evidence'; }
+  if (!text) {
+    text = compose(brain, user, `${question} ${names(brain, topic).join(' ') || topic}`.trim(), evidence);
+    for (const [, id] of text.matchAll(CITE)) { const r = brain.record(user, id); if (r) read.set(id, r); }   // it reads records directly, through the same permission filter
+    mode = 'built-in';
+  }
   const checked = checkCitations(text, new Set(read.keys()));
   yield { type: 'done', mode, note, text: checked.text, cited: checked.cited, rejected: checked.rejected, records: [...read.values()].map(slim) };
 }

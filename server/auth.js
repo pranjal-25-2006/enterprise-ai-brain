@@ -10,30 +10,28 @@ export function checkPassword(password, stored) {
   return crypto.timingSafeEqual(Buffer.from(hash(password, salt), 'hex'), Buffer.from(good, 'hex'));
 }
 
-export function seedUsers(db, users, password) {
-  for (const u of users) {
-    if (db.prepare('SELECT 1 FROM users WHERE id = ?').get(u.id)) db.prepare('UPDATE users SET name = ?, title = ?, groups = ? WHERE id = ?').run(u.name, u.title, JSON.stringify(u.groups), u.id);
-    else db.prepare('INSERT INTO users (id, name, title, groups, password) VALUES (?, ?, ?, ?, ?)').run(u.id, u.name, u.title, JSON.stringify(u.groups), hashPassword(password));
-  }
+export async function seedUsers(db, users, password) {
+  for (const u of users) await db.all(`INSERT INTO {users} (id, name, title, groups, password) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (id) DO UPDATE SET name = excluded.name, title = excluded.title, groups = excluded.groups`, u.id, u.name, u.title, u.groups, hashPassword(password));
 }
 
 const DUMMY = hashPassword('no such user');
-export function login(db, id, password) {
-  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+export async function login(db, id, password) {
+  const u = await db.get('SELECT * FROM {users} WHERE id = $1', id);
   const ok = checkPassword(password, u?.password || DUMMY);   // same work either way, so timing does not reveal who exists
   if (!u || !ok) return null;
   const token = crypto.randomBytes(32).toString('base64url');
-  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(sha(token), u.id, Date.now() + HOURS * 3600e3);
+  await db.all('DELETE FROM {sessions} WHERE expires_at < now()');
+  await db.all('INSERT INTO {sessions} (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(hours => $3))', sha(token), u.id, HOURS);
   return token;
 }
 
 const tokenOf = req => (req.headers.cookie || '').match(/(?:^|;\s*)tl_session=([\w-]+)/)?.[1] || '';
-export function currentUser(db, req) {
-  const u = db.prepare('SELECT u.id, u.name, u.title, u.groups FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?').get(sha(tokenOf(req)), Date.now());
-  return u ? { ...u, groups: JSON.parse(u.groups) } : null;
+export async function currentUser(db, req) {
+  const token = tokenOf(req);
+  return token ? await db.get('SELECT u.id, u.name, u.title, u.groups FROM {sessions} s JOIN {users} u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now()', sha(token)) || null : null;
 }
-export const logout = (db, req) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha(tokenOf(req)));
+export const logout = (db, req) => db.all('DELETE FROM {sessions} WHERE token_hash = $1', sha(tokenOf(req)));
 export const cookie = (token, secure) => `tl_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${token ? HOURS * 3600 : 0}${secure ? '; Secure' : ''}`;
 
 // At most `max` events per key in each window.

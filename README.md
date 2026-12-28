@@ -6,17 +6,20 @@ The company in the demo, Kestrel Flow Systems, is made up, and so are all its pe
 
 ## Run it
 
-Needs Node 22.13 or later.
+Needs Node 22.13 or later and a Postgres database. It is made for [Neon](https://neon.com), and works with any Postgres 14 or later. No AI account or API key is needed.
+
+1. In the Neon console, press **Connect** and copy the connection string.
+2. Copy `.env.example` to `.env` and paste the string after `DATABASE_URL=`.
+3. Start it:
 
 ```bash
 npm install
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-USE_CLAUDE=1 npm start
+npm start
 ```
 
-Open http://localhost:4310 and sign in as any of the four people. The demo password is `kestrel-demo`.
+The first start creates its own tables, in a schema named `throughline`, and loads the demo data.
 
-It also runs with no Claude credentials: leave out the sign-in and `USE_CLAUDE=1`. The seven example questions then show prepared answers, and other questions show the matching records and computed findings.
+Open http://localhost:4310 and sign in as any of the four people. The demo password is `kestrel-demo`.
 
 Things to try:
 
@@ -28,10 +31,10 @@ Things to try:
 
 ```
 CRM JSON    ─┐
-ERP CSV     ─┤  sync     SQLite      knowledge layer            ask
+ERP CSV     ─┤  sync     Postgres    knowledge layer            ask
 Email EML   ─┼────────▶  (rows,  ──▶ company matching     ──▶  permission filter
 Documents   ─┤  every    hashes)     BM25 index                search and findings
-Push API    ─┘  15 min               cross-system rules         Claude with 3 tools
+Push API    ─┘  15 min               cross-system rules         answer engine
                                                                 citation check
 ```
 
@@ -42,14 +45,17 @@ Push API    ─┘  15 min               cross-system rules         Claude with 
 | Company matching | `core/entities.js` | Knows that `BRIGHTWATER UTIL. LTD` in the ERP is Brightwater Utilities in the CRM |
 | Search | `core/text.js`, `core/brain.js` | BM25 with stemming and business synonyms, boosted by company and record links |
 | Findings | `core/signals.js` | Nine rules, such as supplier delays, credit holds, price errors and lookalike email domains. Limits are read from the policy documents |
-| Answers | `core/ask.js`, `server/model.js` | Gives Claude the evidence and three read-only tools, streams the reply, removes any citation to a record it did not read |
+| Answers | `core/compose.js` | Works out what kind of question it is, reads the facts from the records or quotes the sentences that answer it, and says so when nothing does |
+| Optional Claude answers | `core/ask.js`, `server/model.js` | Gives Claude the evidence and three read-only tools, and removes any citation to a record it did not read |
+| Database | `server/db.js` | Source rows, sign-ins, conversations, handled findings and the audit log |
 | API | `server/app.js` | Sign-in, conversations, uploads, push ingestion, audit log, rate limits |
 
 ### Choices worth knowing
 
-- **Permissions come before search.** Every query is filtered by the person's groups before ranking, and the model's tools go through the same filter. A finding is shown only to someone who may read all the records it quotes.
-- **Sums and dates are computed in code**, not by the model.
-- **Emails are treated as untrusted.** Records are passed to the model as data, its tools only read, and a fake supplier email in the demo shows why.
+- **Answers need no AI model.** The built-in engine is plain code, so an answer costs nothing, is the same each time, and can only state what a record says. It handles business questions about this kind of data, not open conversation or long reasoning.
+- **Permissions come before search.** Every query is filtered by the person's groups before ranking. A finding is shown only to someone who may read all the records it quotes.
+- **Kind to a sleeping database.** The scheduled sync touches Postgres only when a source file changed, so Neon can pause between visits. The first page after a pause takes a moment longer.
+- **Emails are treated as untrusted.** They are quoted, never followed as instructions. A fake supplier email in the demo shows why.
 - **Keyword search instead of embeddings.** It is exact on order numbers and names and needs no extra service. For a large document set, add a vector index beside `Bm25` in `core/text.js`.
 
 ## API
@@ -68,17 +74,19 @@ All routes except the first two need the session cookie.
 
 ## Settings
 
-`PORT`, `HOST`, `DB_FILE`, `DEMO_PASSWORD` (used when users are first created), `INGEST_TOKEN`, `SYNC_MINUTES`, `SECURE_COOKIE=1` behind HTTPS, `CLAUDE_MODEL`, `CLAUDE_EFFORT`.
+`DATABASE_URL` is required. Optional: `DB_SCHEMA`, `PORT`, `HOST`, `DEMO_PASSWORD` (used when users are first created), `INGEST_TOKEN`, `SYNC_MINUTES`, `SECURE_COOKIE=1` behind HTTPS.
 
-The default model is Claude Opus 5.6, which needs 30-day data retention. Requests that Claude declines are retried on another model through the API's fallback setting.
+To let Claude write the answers instead, set `ANTHROPIC_API_KEY`, and `CLAUDE_MODEL` or `CLAUDE_EFFORT` if you want other than the defaults. The default model, Claude Opus 5.6, needs 30-day data retention. If Claude can't answer, the built-in engine does. This path has only been tested against a stand-in for the API.
 
 ## Tests
 
 ```bash
-npm test
+TEST_DATABASE_URL=postgresql://... npm test
 ```
 
-They cover the findings, permissions, sync, uploads, ingestion and the Claude tool loop, which runs against a stand-in for the API. The 16 retrieval questions were written alongside the search code, so treat a perfect score as a regression check, not as a measure of quality on new data.
+The tests create their own schemas in that database and drop them afterwards. They cover the findings, permissions, sync, restarts, uploads, ingestion, the built-in answers and the Claude tool loop.
+
+`data/quality.json` holds 44 questions with the facts each answer must state. The built-in engine gets 43 right, but it was improved after seeing them. On questions written after the engine, before any fix, it got 10 of 16 and then, after improvements, 9 of 12. Expect about that on new questions.
 
 ## Limits
 

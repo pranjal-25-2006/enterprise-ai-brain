@@ -1,38 +1,57 @@
-import fs from 'node:fs';
-import path from 'node:path';
+// Postgres access. Made for Neon, works with any Postgres 14 or later.
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
+
+pg.types.setTypeParser(pg.types.builtins.INT8, Number);   // our counters stay far below 2^53
 
 const SCHEMA = `
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, groups TEXT NOT NULL, password TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS source_rows (
-  system TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, origin TEXT NOT NULL, payload TEXT NOT NULL, hash TEXT NOT NULL,
-  position INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (system, kind, id));
-CREATE TABLE IF NOT EXISTS sync_runs (id INTEGER PRIMARY KEY, system TEXT NOT NULL, at TEXT NOT NULL, added INTEGER NOT NULL, updated INTEGER NOT NULL, removed INTEGER NOT NULL, error TEXT);
-CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL, meta TEXT NOT NULL DEFAULT '{}');
-CREATE TABLE IF NOT EXISTS finding_state (finding_id TEXT PRIMARY KEY, status TEXT NOT NULL, user_id TEXT NOT NULL, at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_id TEXT, action TEXT NOT NULL, detail TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(conversation_id, id);
-CREATE INDEX IF NOT EXISTS conversations_by_user ON conversations(user_id, updated_at);
+CREATE SCHEMA IF NOT EXISTS "$S";
+CREATE TABLE IF NOT EXISTS "$S".users (id text PRIMARY KEY, name text NOT NULL, title text NOT NULL, groups text[] NOT NULL, password text NOT NULL);
+CREATE TABLE IF NOT EXISTS "$S".sessions (token_hash text PRIMARY KEY, user_id text NOT NULL REFERENCES "$S".users(id) ON DELETE CASCADE, expires_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS "$S".source_rows (
+  system text NOT NULL, kind text NOT NULL, id text NOT NULL, origin text NOT NULL, payload json NOT NULL, hash text NOT NULL,
+  position integer NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (system, kind, id));
+CREATE TABLE IF NOT EXISTS "$S".sync_runs (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, system text NOT NULL, at timestamptz NOT NULL DEFAULT now(), added integer NOT NULL, updated integer NOT NULL, removed integer NOT NULL, error text);
+CREATE TABLE IF NOT EXISTS "$S".conversations (id uuid PRIMARY KEY, user_id text NOT NULL REFERENCES "$S".users(id) ON DELETE CASCADE, title text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS "$S".messages (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, conversation_id uuid NOT NULL REFERENCES "$S".conversations(id) ON DELETE CASCADE, role text NOT NULL, content text NOT NULL, meta jsonb NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS "$S".finding_state (finding_id text PRIMARY KEY, status text NOT NULL, user_id text NOT NULL REFERENCES "$S".users(id), at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS "$S".audit (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), user_id text, action text NOT NULL, detail jsonb NOT NULL);
+CREATE INDEX IF NOT EXISTS sync_runs_by_system ON "$S".sync_runs(system, id DESC);
+CREATE INDEX IF NOT EXISTS messages_by_conversation ON "$S".messages(conversation_id, id);
+CREATE INDEX IF NOT EXISTS conversations_by_user ON "$S".conversations(user_id, updated_at DESC);
 `;
 
-export function openDb(file) {
-  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec(SCHEMA);
-  return db;
+// In queries, {users} becomes "schema"."users". Naming the schema each time works with Neon's pooled
+// connections, where a search_path setting does not reliably stay with the client.
+export async function openDb(connectionString, schema = 'throughline') {
+  if (!/^[a-z_][a-z0-9_]{0,50}$/.test(schema)) throw new Error('DB_SCHEMA may use small letters, digits and underscores only.');
+  const pool = new pg.Pool({ connectionString, max: 5, idleTimeoutMillis: 20e3, connectionTimeoutMillis: 15e3 });
+  pool.on('error', e => console.error('An idle database connection closed:', e.message));   // Neon closes idle connections when it sleeps
+  const wrap = runner => ({
+    async all(sql, ...args) { return (await runner.query(sql.replace(/\{(\w+)\}/g, `"${schema}"."$1"`), args)).rows; },
+    async get(sql, ...args) { return (await this.all(sql, ...args))[0]; }
+  });
+  // The lock stops two servers starting at once from creating the same tables twice.
+  await inTransaction(pool, async c => {
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['setup ' + schema]);
+    await c.query(SCHEMA.replaceAll('$S', schema));
+  });
+  return { ...wrap(pool), schema, transaction: work => inTransaction(pool, c => work(wrap(c))), close: () => pool.end() };
 }
 
-export function transaction(db, work) {
-  db.exec('BEGIN IMMEDIATE');
-  try { const result = work(); db.exec('COMMIT'); return result; } catch (e) { db.exec('ROLLBACK'); throw e; }
+async function inTransaction(pool, work) {
+  const c = await pool.connect();
+  let broken;
+  try {
+    await c.query('BEGIN');
+    const result = await work(c);
+    await c.query('COMMIT');
+    return result;
+  } catch (e) {
+    await c.query('ROLLBACK').catch(x => { broken = x; });
+    throw e;
+  } finally { c.release(broken); }
 }
 
-export const now = () => new Date().toISOString();
-export const audit = (db, userId, action, detail) =>
-  db.prepare('INSERT INTO audit (at, user_id, action, detail) VALUES (?, ?, ?, ?)').run(now(), userId, action, JSON.stringify(detail));
+export const audit = (db, userId, action, detail) => db.all('INSERT INTO {audit} (user_id, action, detail) VALUES ($1, $2, $3)', userId, action, JSON.stringify(detail));
 export const sha = text => crypto.createHash('sha256').update(text).digest('hex');

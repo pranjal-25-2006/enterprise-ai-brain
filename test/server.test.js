@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { createApp } from '../server/app.js';
 import { claudeModel } from '../server/model.js';
@@ -32,14 +33,20 @@ const fake = http.createServer(async (req, res) => {
   send('message_stop', {}); res.end();
 });
 
+// Each run works in its own schemas and removes them, so it can share a database with a live copy.
+const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL, run = 'test_' + crypto.randomBytes(5).toString('hex');
+if (!databaseUrl) throw new Error('Set TEST_DATABASE_URL to a Postgres database. The tests create and drop their own schemas in it.');
 let app, base, withClaude, claudeBase;
 const listen = s => new Promise(r => s.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${s.address().port}`)));
 before(async () => {
-  app = createApp({ dbFile: path.join(tmp, 'a.db'), dataDir, ingestToken: 'secret' }); base = await listen(app.server);
+  app = await createApp({ databaseUrl, schema: run + '_a', dataDir, ingestToken: 'secret' }); base = await listen(app.server);
   const url = await listen(fake);
-  withClaude = createApp({ dbFile: ':memory:', dataDir, model: claudeModel({ client: new Anthropic({ apiKey: 'test', baseURL: url }) }) }); claudeBase = await listen(withClaude.server);
+  withClaude = await createApp({ databaseUrl, schema: run + '_b', dataDir, model: claudeModel({ client: new Anthropic({ apiKey: 'test', baseURL: url }) }) }); claudeBase = await listen(withClaude.server);
 });
-after(() => { for (const s of [app.server, withClaude.server, fake]) { s.closeAllConnections(); s.close(); } fs.rmSync(tmp, { recursive: true }); });
+after(async () => {
+  for (const a of [app, withClaude]) if (a) { await a.db.all(`DROP SCHEMA "${a.db.schema}" CASCADE`); await a.close(); }
+  fake.closeAllConnections(); fake.close(); fs.rmSync(tmp, { recursive: true });
+});
 
 const call = (b, p, { method = 'GET', body, cookie = '', headers = {} } = {}) => fetch(b + p, { method, headers: { cookie, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body && JSON.stringify(body) });
 const signIn = async (user, b = base) => { const r = await call(b, '/api/login', { method: 'POST', body: { user, password: 'kestrel-demo' } }); assert.equal(r.status, 200); return r.headers.get('set-cookie').split(';')[0]; };
@@ -96,6 +103,20 @@ test('ingest needs the token and refuses broken rows without damage', async () =
   assert.equal((await send([{ id: 'D-900', account: 'ACC-07', name: 'Linden spare pump', stage: 'Won', amount: 4950, discount_pct: 0, close_date: '2026-12-01', erp_order: '', promised_delivery: '', note: '' }])).status, 200);
   const maya = await signIn('maya');
   assert.ok((await (await call(base, '/api/findings', { cookie: maya })).json()).some(f => f.id === 'handoff:D-900'));
+});
+
+test('data survives a restart, two servers can start at once, and rows stay unique', async () => {
+  const [x, y] = await Promise.all([0, 1].map(() => createApp({ databaseUrl, schema: run + '_a', dataDir })));
+  assert.ok(x.brain.records.some(r => r.title === 'Zebra insurance: Cover') && y.brain.record({ groups: ['exec'] }, 'D-900'));
+  const { rows, ids } = await x.db.get('SELECT count(*) AS rows, count(DISTINCT (system, kind, id)) AS ids FROM {source_rows}');
+  assert.equal(rows, ids);
+  await Promise.all([x.close(), y.close()]);
+});
+
+test('a scheduled sync leaves the database alone when no file changed', async () => {
+  const runs = async () => (await app.db.get('SELECT count(*) AS n FROM {sync_runs}')).n, before = await runs();
+  await app.sync(null, { onlyIfChanged: true });
+  assert.equal(await runs(), before);
 });
 
 test('handling a finding is saved and logged', async () => {

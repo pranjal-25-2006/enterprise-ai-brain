@@ -1,5 +1,5 @@
-// Pulls each system into the database, storing only what changed, then rebuilds the knowledge layer from the database.
-import { now, sha, transaction } from './db.js';
+// Pulls each system into the database, storing only what changed. The knowledge layer is then rebuilt from the database.
+import { sha } from './db.js';
 
 export const KINDS = {
   crm: { accounts: r => r.id, deals: r => r.id },
@@ -10,41 +10,50 @@ export const KINDS = {
 const asKinds = (system, pulled) => system === 'mail' ? { messages: pulled } : system === 'docs' ? { documents: pulled } : pulled;
 
 // origin separates rows owned by the scheduled pull from rows pushed or uploaded, so a pull never deletes an upload.
-export function store(db, system, pulled, { origin = 'pull', removeMissing = false } = {}) {
-  const count = { added: 0, updated: 0, removed: 0 };
-  const get = db.prepare('SELECT hash, origin FROM source_rows WHERE system = ? AND kind = ? AND id = ?');
-  const put = db.prepare(`INSERT INTO source_rows (system, kind, id, origin, payload, hash, position, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (system, kind, id) DO UPDATE SET origin = excluded.origin, payload = excluded.payload, hash = excluded.hash, updated_at = excluded.updated_at`);
+export async function store(db, system, pulled, { origin = 'pull', removeMissing = false } = {}) {
+  const count = { added: 0, updated: 0, removed: 0 }, changed = [], gone = [];
+  const old = new Map((await db.all('SELECT kind, id, hash, origin FROM {source_rows} WHERE system = $1', system)).map(r => [r.kind + '/' + r.id, r]));
   for (const [kind, idOf] of Object.entries(KINDS[system])) {
-    const rows = pulled[kind] || [], seen = new Set();
-    rows.forEach((row, i) => {
-      const id = String(idOf(row) ?? ''), payload = JSON.stringify(row), hash = sha(payload);
-      if (!id || id === 'undefined') throw new Error(`A ${kind} row has no id`);
+    const seen = new Set();
+    (pulled[kind] || []).forEach((row, position) => {
+      const id = String(idOf(row) ?? '');
+      if (!id) throw new Error(`A ${kind} row has no id`);
       seen.add(id);
-      const old = get.get(system, kind, id);
-      if (old?.hash === hash) return;
-      put.run(system, kind, id, origin, payload, hash, i, now());
-      count[old ? 'updated' : 'added']++;
+      const hash = sha(JSON.stringify(row)), before = old.get(kind + '/' + id);
+      if (before?.hash === hash) return;
+      changed.push({ kind, id, payload: row, hash, position });
+      count[before ? 'updated' : 'added']++;
     });
-    if (removeMissing) for (const { id } of db.prepare('SELECT id FROM source_rows WHERE system = ? AND kind = ? AND origin = ?').all(system, kind, origin)) {
-      if (!seen.has(id)) { db.prepare('DELETE FROM source_rows WHERE system = ? AND kind = ? AND id = ?').run(system, kind, id); count.removed++; }
-    }
+    if (removeMissing) for (const r of old.values()) if (r.kind === kind && r.origin === origin && !seen.has(r.id)) gone.push({ kind, id: r.id });
   }
+  // One statement for all rows: each round trip to a hosted database costs time.
+  if (changed.length) await db.all(`INSERT INTO {source_rows} (system, kind, id, origin, payload, hash, position)
+    SELECT $1, x.kind, x.id, $2, x.payload, x.hash, x.position FROM json_to_recordset($3::json) AS x(kind text, id text, payload json, hash text, position integer)
+    ON CONFLICT (system, kind, id) DO UPDATE SET origin = excluded.origin, payload = excluded.payload, hash = excluded.hash, updated_at = now()`, system, origin, JSON.stringify(changed));
+  if (gone.length) await db.all('DELETE FROM {source_rows} s USING jsonb_to_recordset($2::jsonb) AS x(kind text, id text) WHERE s.system = $1 AND s.kind = x.kind AND s.id = x.id', system, JSON.stringify(gone));
+  count.removed = gone.length;
   return count;
 }
 
-export function syncAll(db, connectors) {
-  return Object.entries(connectors).map(([system, c]) => {
-    let result;
-    try { result = transaction(db, () => store(db, system, asKinds(system, c.pull()), { removeMissing: true })); }
-    catch (e) { result = { added: 0, updated: 0, removed: 0, error: e.message }; }   // one broken system must not stop the others
-    db.prepare('INSERT INTO sync_runs (system, at, added, updated, removed, error) VALUES (?, ?, ?, ?, ?, ?)').run(system, now(), result.added, result.updated, result.removed, result.error ?? null);
-    return { system, ...result };
-  });
+// Reading the files is separate from storing them, so an unchanged schedule run never wakes the database.
+export const pullAll = connectors => Object.entries(connectors).map(([system, c]) => {
+  try { return { system, rows: asKinds(system, c.pull()) }; } catch (e) { return { system, error: e.message }; }   // one broken system must not stop the others
+});
+
+export async function syncAll(db, pulled) {
+  const results = [];
+  for (const { system, rows, error } of pulled) {
+    let r = { added: 0, updated: 0, removed: 0, error };
+    if (!error) try { r = await db.transaction(t => store(t, system, rows, { removeMissing: true })); } catch (e) { r.error = e.message; }
+    await db.all('INSERT INTO {sync_runs} (system, added, updated, removed, error) VALUES ($1, $2, $3, $4, $5)', system, r.added, r.updated, r.removed, r.error ?? null);
+    results.push({ system, ...r });
+  }
+  return results;
 }
 
-export function loadRaw(db, company) {
-  const rows = (system, kind) => db.prepare('SELECT payload FROM source_rows WHERE system = ? AND kind = ? ORDER BY position, id').all(system, kind).map(r => JSON.parse(r.payload));
+export async function loadRaw(db, company) {
+  const all = await db.all('SELECT system, kind, payload FROM {source_rows} ORDER BY position, id');
+  const rows = (system, kind) => all.filter(r => r.system === system && r.kind === kind).map(r => r.payload);
   const table = system => Object.fromEntries(Object.keys(KINDS[system]).map(k => [k, rows(system, k)]));
   return { company, crm: table('crm'), erp: table('erp'), mail: rows('mail', 'messages'), docs: rows('docs', 'documents') };
 }
