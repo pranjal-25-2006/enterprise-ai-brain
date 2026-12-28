@@ -1,0 +1,12 @@
+{
+  "name": "Kestrel Flow Systems",
+  "about": "A made-up maker of industrial pumps. Every company, person, email and figure in this folder is fictional demo data.",
+  "asOf": "2026-12-28",
+  "currency": "USD",
+  "users": [
+    { "id": "maya", "name": "Maya Okafor", "title": "Chief executive", "groups": ["exec", "hr", "sales", "ops", "finance"] },
+    { "id": "tom", "name": "Tom Reyes", "title": "Account executive", "groups": ["sales"] },
+    { "id": "ines", "name": "Ines Halvorsen", "title": "Head of operations", "groups": ["ops"] },
+    { "id": "dev", "name": "Dev Raman", "title": "Finance director", "groups": ["finance"] }
+  ]
+}

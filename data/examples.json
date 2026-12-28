@@ -1,0 +1,37 @@
+[
+  {
+    "user": "maya",
+    "question": "Will Brightwater get their pumps on time, and what can we do about it?",
+    "answer": "Not all of them. We can ship 8 of the 14 pumps by 19 January, and the other 6 would ship on 3 February, 15 days late. We can still fix it if we order seal kits by 31 December.\n\n- Each pump needs one SK-90 kit. SO-2051 needs 14 and we have 8. [[SO-2051]][[SK-90]]\n- The ERP says 40 more kits were due on 18 December, but the supplier's email moves that to 26 January. I trust the email because it is newer. [[PO-7741]][[EM-01]]\n- Pumps ship 6 working days after the kits arrive. [[DOC-08.1]]\n- 15 days late counts as 3 weeks at 1.5%, so the late charge is $156,800 x 4.5% = $7,056. [[DOC-04.1]]\n\n**What I would do**\n\n- Order 12 Corvane kits at $317.20, which is $3,806.40. They arrive within 10 days, so the last pumps could ship by 18 January. The kit is approved for clean water, which is what this station uses. [[EM-02]][[DOC-07.1]][[D-104]]\n- Tell Helen in writing now. She accepts 8 pumps first if she hears by 8 January, and the late charge would then cover only the 6 outstanding units, about $3,024. [[EM-03]][[DOC-04.2]]\n\nThe $420,000 phase 2 decision depends on this delivery. [[D-112]]"
+  },
+  {
+    "user": "maya",
+    "question": "Can we sign the Castellan deal in January?",
+    "answer": "Not as it stands. Two things block it, and both can be cleared before 22 January.\n\n- **Credit hold.** Castellan owes $86,400 and is 74 days past due. After 60 days no new order can be accepted without a release. [[INV-3251]][[DOC-03.1]]\n- **Discount.** Tom offered 18% on the $310,000 upgrade. Policy stops at 12% without written approval from the finance director, and Tom says he hasn't asked yet. [[D-118]][[DOC-01.1]][[EM-05]]\n\n**What I would do**\n\n- Send Castellan a corrected copy of the invoice today. They approved it, but the purchase order number was wrong, and the next payment run is 15 January. That is a week before the planned signing. [[EM-06]]\n- Ask Dev to rule on the 18% this week, because Jonas wants the final offer in the first week of January. [[EM-04]]"
+  },
+  {
+    "user": "tom",
+    "question": "What is happening with the Aldine order?",
+    "answer": "It is stuck on our side. Aldine signed on 9 December, but the deal has no sales order in the ERP, so no parts are reserved. [[D-121]][[DOC-13.1]]\n\n- The deal is 16 MV-75 pumps for $128,000, with delivery promised on 26 February. [[D-121]]\n- Orders should be entered within 5 working days. It has been 13. [[DOC-13.1]]\n- We have 9 MV-75 pumps in stock, so at least 7 have to be built. [[MV-75]]\n- Sofia asked for a confirmation on 18 December. Her validation team is booked for the last week of February. [[EM-10]]\n\n**Next step:** send the signed form, delivery address and promised date to operations today, then confirm to Sofia once the order number exists."
+  },
+  {
+    "user": "tom",
+    "question": "How much discount can I offer without approval?",
+    "answer": "Up to 12% off list price. [[DOC-01.1]]\n\n- From 12% to 20% needs written approval from the finance director before you share the figure. Above 20% needs the chief executive. [[DOC-01.1]]\n- A figure mentioned by phone or email already counts as an offer. If you went over the limit, tell the finance director the same day. [[DOC-01.2]]\n- That applies to Castellan now. The deal shows 18% and I can't see an approval. [[D-118]][[EM-04]]\n\nIf you remember 20%, that was version 2 of the policy, which has been replaced. [[DOC-02.1]]"
+  },
+  {
+    "user": "ines",
+    "question": "Can we use the Corvane kits for Pell Harbour?",
+    "answer": "No. The Corvane kit is not approved for seawater or desalination, and Pell Harbour's pumps are for a seawater intake. They need the Halden Seals SK-90 kit. [[DOC-07.2]][[ACC-04]]\n\n- You can use Corvane kits for clean water, so they could go to Brightwater and cover that shortage. [[DOC-07.1]]\n- Corvane quoted $317.20 a kit, minimum 12, arriving 10 days after the order. The quote ends on 31 December. [[EM-02]]\n- Pell Harbour's order is planned for 9 February. The SK-90 kits are now due on 26 January, and pumps ship 6 working days later, so that date still works. [[SO-2058]][[EM-01]][[DOC-08.1]]"
+  },
+  {
+    "user": "dev",
+    "question": "Should I pay the new Halden Seals bank account?",
+    "answer": "No. The request looks fraudulent.\n\n- It came from halden-seals.example. The supplier's domain on file is haldenseals.example, without the hyphen. [[EM-09]][[V-301]]\n- It pushes for payment today and says to reply by email only because the phones are down. [[EM-09]]\n- The supply agreement says any bank change must be confirmed by calling the number on the supplier record. [[DOC-06.2]]\n\n**Next step:** don't reply. Call Halden Seals on +47 555 0142, the number on file, and warn the team that handles payments. The order it names, PO-7741, is real and worth $10,400. [[V-301]][[PO-7741]]"
+  },
+  {
+    "user": "dev",
+    "question": "Did we bill Norvale the right price?",
+    "answer": "No. We overcharged them by $2,500 and should send a credit note.\n\n- INV-3288 bills 10 KX-200 pumps at $4,950 each. [[INV-3288]]\n- Their agreement fixes the price at $4,700 until 31 December 2026, whatever the list price. [[DOC-05.1]]\n- $250 x 10 pumps = $2,500. The sales order has the right price, so the mistake happened at invoicing. [[SO-2044]]\n- Beth reported it on 11 December and will pay the rest on time once she has the credit note. Corrections are due within 10 working days, so the limit was 25 December. [[EM-07]][[DOC-05.2]]"
+  }
+]

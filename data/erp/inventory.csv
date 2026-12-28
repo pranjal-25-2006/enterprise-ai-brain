@@ -1,0 +1,7 @@
+sku,description,kind,on_hand,reorder_point,unit_cost,list_price,uses_component
+KX-200,KX-200 centrifugal pump,pump,31,10,2910,4950,SK-40
+KX-400,KX-400 heavy duty pump,pump,0,4,7240,11800,SK-90
+MV-75,MV-75 mag-drive pump,pump,9,6,5060,8200,MG-12
+SK-40,Seal kit for KX-200,component,120,40,95,150,
+SK-90,Seal kit for KX-400,component,8,20,260,410,
+MG-12,Magnet set for MV-75,component,40,15,610,0,

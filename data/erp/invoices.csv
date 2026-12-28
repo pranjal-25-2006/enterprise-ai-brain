@@ -1,0 +1,6 @@
+id,customer,sales_order,description,sku,qty,unit_price,amount,due_date,status
+INV-3251,CASTELLAN CHEM GMBH,,Spare parts and site survey,,1,86400,86400,2026-10-15,Unpaid
+INV-3288,NORVALE BREWERIES PLC,SO-2044,KX-200 centrifugal pump,KX-200,10,4950,49500,2027-01-03,Unpaid
+INV-3296,LINDEN PAPER MILLS,,Spare parts,,1,18900,18900,2026-12-20,Unpaid
+INV-3301,IRONMOOR MINING CORP,SO-2039,MV-75 mag-drive pump,MV-75,5,8200,41000,2026-12-20,Paid
+INV-3310,BRIGHTWATER UTIL. LTD,,Gold service plan 2027,,1,42000,42000,2027-01-15,Unpaid

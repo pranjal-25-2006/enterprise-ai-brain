@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { connectors, loadCompany, parseCsv } from '../server/connectors/files.js';
+import { createBrain, canRead } from '../core/brain.js';
+import { ask, checkCitations } from '../core/ask.js';
+import { evaluate } from '../core/quality.js';
+import { nameScore } from '../core/entities.js';
+
+const dir = new URL('../data', import.meta.url).pathname;
+const load = () => { const raw = { company: loadCompany(dir) }; for (const [k, c] of Object.entries(connectors(dir))) raw[k] = c.pull(); return raw; };
+const raw = load(), brain = createBrain(raw), users = Object.fromEntries(raw.company.users.map(u => [u.id, u]));
+const golden = JSON.parse(fs.readFileSync(dir + '/quality.json')), saved = JSON.parse(fs.readFileSync(dir + '/examples.json'));
+const last = async o => { let e; for await (e of ask({ brain, company: raw.company, ...o })); return e; };
+
+test('company names from different systems are matched', () => {
+  assert.equal(nameScore('Brightwater Utilities', 'BRIGHTWATER UTIL. LTD'), 1);
+  assert.equal(nameScore('Castellan Chemicals', 'CORVANE SEALING LLC'), 0);
+  assert.equal(brain.companies.length, raw.crm.accounts.length + raw.erp.suppliers.length);
+});
+
+test('csv parser handles quotes and commas', () => assert.deepEqual(parseCsv('a,b\n"x, ""y""",2\n'), [{ a: 'x, "y"', b: 2 }]));
+
+test('findings carry the right figures', () => {
+  const f = id => brain.signals.find(s => s.id === id);
+  assert.match(f('shortage:SO-2051').title, /15 days/);
+  assert.match(f('shortage:SO-2051').detail, /\$7,056/);
+  assert.equal(f('price:INV-3288').amount, 2500);
+  assert.match(f('overdue:INV-3251').detail, /74 days/);
+  assert.ok(f('fraud:EM-09'));
+  assert.equal(brain.signals.length, 10);
+});
+
+test('findings go away when the cause is fixed', () => {
+  const fixed = load();
+  fixed.crm.deals.find(d => d.id === 'D-118').discount_pct = 12;
+  fixed.erp.inventory.find(p => p.sku === 'SK-90').on_hand = 20;
+  const ids = createBrain(fixed).signals.map(s => s.id);
+  assert.ok(!ids.includes('discount:D-118') && !ids.includes('shortage:SO-2051'));
+});
+
+test('retrieval finds the known evidence and never leaks', () => {
+  const q = evaluate(brain, raw.company.users, golden);
+  assert.equal(q.leaks.length, 0);
+  assert.ok(q.found / q.needed >= 0.95, `${q.found} of ${q.needed}`);
+});
+
+test('restricted files stay restricted', () => {
+  assert.equal(brain.record(users.tom, 'DOC-11.1'), null);
+  assert.equal(brain.record(users.tom, 'INV-3251'), null);
+  assert.ok(brain.record(users.maya, 'DOC-11.1'));
+  for (const u of raw.company.users) for (const s of brain.signalsFor(u)) for (const id of s.evidence) assert.ok(canRead(u, brain.records.find(r => r.id === id)));
+});
+
+test('every saved example cites only records its person can read and that were retrieved', async () => {
+  for (const s of saved) {
+    const e = await last({ user: users[s.user], question: s.question, saved });
+    assert.equal(e.mode, 'saved');
+    assert.deepEqual(e.rejected, [], s.question);
+    assert.ok(e.cited.length >= 3);
+  }
+});
+
+test('a made-up citation is removed', () => {
+  const c = checkCitations('Yes [[SO-2051]] and [[SO-9999]].', new Set(['SO-2051']));
+  assert.deepEqual([c.cited, c.rejected], [['SO-2051'], ['SO-9999']]);
+  assert.ok(!c.text.includes('9999'));
+});
+
+test('tools obey permissions and their records become citable', async () => {
+  const seen = [];
+  const model = async ({ tools }) => {
+    const t = n => tools.find(x => x.name === n);
+    seen.push(t('get_record').run({ id: 'INV-3251' }), t('list_records').run({ type: 'invoice' }), t('get_record').run({ id: 'DOC-14.1' }));
+    return 'Leave is 25 days [[DOC-14.1]] and [[INV-3251]].';
+  };
+  const e = await last({ user: users.tom, question: 'What is our stock of MV-75?', model });
+  assert.ok(!seen[0].includes('86,400') && seen[1].startsWith('count: 0'));
+  assert.deepEqual([e.mode, e.cited, e.rejected], ['claude', ['DOC-14.1'], ['INV-3251']]);
+});
+
+test('a failing model falls back to the records', async () => {
+  const e = await last({ user: users.dev, question: 'Who owes us money and is overdue?', model: async () => { throw new Error('x'); } });
+  assert.equal(e.mode, 'evidence');
+  assert.match(e.text, /\$105,300/);
+  assert.ok(e.note);
+});

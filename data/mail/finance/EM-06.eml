@@ -1,0 +1,12 @@
+X-Record-Id: EM-06
+Date: 2026-12-14
+From: Accounts payable <ap@castellan.example>
+To: Accounts <accounts@kestrelflow.example>
+Subject: INV-3251 status
+Content-Type: text/plain; charset=utf-8
+
+Hello,
+
+INV-3251 is approved on our side. It missed the last payment run because the purchase order number was wrong on your copy. Send a corrected copy and it goes into the run on 15 January 2027.
+
+Castellan accounts payable

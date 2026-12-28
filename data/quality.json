@@ -1,0 +1,18 @@
+[
+  { "user": "maya", "question": "Will Brightwater get their pumps on time, and what can we do about it?", "needs": ["SO-2051", "SK-90", "PO-7741", "EM-01", "DOC-04.1", "DOC-04.2", "EM-03", "EM-02", "DOC-07.1"] },
+  { "user": "maya", "question": "Can we sign the Castellan deal in January?", "needs": ["D-118", "INV-3251", "DOC-03.1", "DOC-01.1", "EM-05", "EM-06"] },
+  { "user": "tom", "question": "How much discount can I offer without approval?", "needs": ["DOC-01.1"] },
+  { "user": "ines", "question": "Can we use the Corvane kits for Pell Harbour?", "needs": ["DOC-07.2", "EM-02", "SO-2058", "EM-01", "DOC-08.1"] },
+  { "user": "dev", "question": "Should I pay the new Halden Seals bank account?", "needs": ["EM-09", "V-301", "DOC-06.2"] },
+  { "user": "dev", "question": "Did we bill Norvale the right price?", "needs": ["INV-3288", "DOC-05.1", "EM-07"] },
+  { "user": "tom", "question": "What is happening with the Aldine order?", "needs": ["D-121", "EM-10", "DOC-13.1"] },
+  { "user": "tom", "question": "How much is in the open pipeline?", "needs": ["D-112", "D-115", "D-118", "D-123", "D-125"] },
+  { "user": "dev", "question": "Who owes us money and is overdue?", "needs": ["INV-3251", "INV-3296"] },
+  { "user": "maya", "question": "How close are we to the bank's cash requirement?", "needs": ["DOC-10.2", "EM-13"] },
+  { "user": "tom", "question": "Is Tarn Valley going to renew?", "needs": ["ACC-05", "EM-08", "DOC-12.2"] },
+  { "user": "ines", "question": "When will the SK-90 seal kits arrive?", "needs": ["PO-7741", "EM-01"] },
+  { "user": "tom", "question": "How long are seals covered by warranty?", "needs": ["DOC-09.1"] },
+  { "user": "ines", "question": "How many leave days can I carry over?", "needs": ["DOC-14.1"] },
+  { "user": "tom", "question": "Which customer would act as a reference?", "needs": ["EM-12"] },
+  { "user": "maya", "question": "What is the salary range for account executives?", "needs": ["DOC-11.1"] }
+]

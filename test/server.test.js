@@ -1,0 +1,116 @@
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import Anthropic from '@anthropic-ai/sdk';
+import { createApp } from '../server/app.js';
+import { claudeModel } from '../server/model.js';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-')), dataDir = path.join(tmp, 'data');
+fs.cpSync(new URL('../data', import.meta.url), dataDir, { recursive: true });
+
+// Stands in for the Claude API: asks for one tool, then answers from its result.
+const calls = [];
+const fake = http.createServer(async (req, res) => {
+  let b = ''; for await (const p of req) b += p;
+  const body = JSON.parse(b); calls.push(body);
+  const second = body.messages.at(-1).content?.[0]?.type === 'tool_result';
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const send = (type, d) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...d })}\n\n`);
+  send('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+  if (second) {
+    send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+    for (const t of ['You have ', '25 days [[DOC-14.1]] ', '[[DOC-11.1]].']) send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: t } });
+  } else {
+    send('content_block_start', { index: 0, content_block: { type: 'tool_use', id: 't1', name: 'get_record', input: {} } });
+    send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: '{"id":"DOC-14.1"}' } });
+  }
+  send('content_block_stop', { index: 0 });
+  send('message_delta', { delta: { stop_reason: second ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 5 } });
+  send('message_stop', {}); res.end();
+});
+
+let app, base, withClaude, claudeBase;
+const listen = s => new Promise(r => s.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${s.address().port}`)));
+before(async () => {
+  app = createApp({ dbFile: path.join(tmp, 'a.db'), dataDir, ingestToken: 'secret' }); base = await listen(app.server);
+  const url = await listen(fake);
+  withClaude = createApp({ dbFile: ':memory:', dataDir, model: claudeModel({ client: new Anthropic({ apiKey: 'test', baseURL: url }) }) }); claudeBase = await listen(withClaude.server);
+});
+after(() => { for (const s of [app.server, withClaude.server, fake]) { s.closeAllConnections(); s.close(); } fs.rmSync(tmp, { recursive: true }); });
+
+const call = (b, p, { method = 'GET', body, cookie = '', headers = {} } = {}) => fetch(b + p, { method, headers: { cookie, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body && JSON.stringify(body) });
+const signIn = async (user, b = base) => { const r = await call(b, '/api/login', { method: 'POST', body: { user, password: 'kestrel-demo' } }); assert.equal(r.status, 200); return r.headers.get('set-cookie').split(';')[0]; };
+const askIt = async (b, cookie, body) => (await (await call(b, '/api/ask', { method: 'POST', body, cookie })).text()).trim().split('\n').map(JSON.parse);
+
+test('nothing is readable without signing in', async () => {
+  for (const p of ['/api/me', '/api/findings', '/api/records/SO-2051', '/api/sources', '/api/activity']) assert.equal((await call(base, p)).status, 401);
+  assert.equal((await call(base, '/api/login', { method: 'POST', body: { user: 'maya', password: 'no' } })).status, 401);
+});
+
+test('files outside the public folders are not served', async () => {
+  for (const p of ['/data/crm.json', '/core/..%2fdata/crm.json', '/..%2fpackage.json', '/var/throughline.db', '/core/%2e%2e/server/app.js']) assert.equal((await call(base, p)).status, 404, p);
+  assert.equal((await call(base, '/')).status, 200);
+});
+
+test('each person sees their own records only', async () => {
+  const tom = await signIn('tom'), maya = await signIn('maya');
+  assert.equal((await call(base, '/api/records/INV-3251', { cookie: tom })).status, 404);
+  assert.equal((await call(base, '/api/records/INV-3251', { cookie: maya })).status, 200);
+  assert.equal((await call(base, '/api/activity', { cookie: tom })).status, 403);
+});
+
+test('questions stream, are stored, and stay private to the person', async () => {
+  const maya = await signIn('maya'), tom = await signIn('tom');
+  const e = await askIt(base, maya, { question: 'Can we sign the Castellan deal in January?' });
+  assert.deepEqual([e[0].type, e[1].type, e.at(-1).mode], ['conversation', 'evidence', 'saved']);
+  const more = await askIt(base, maya, { question: 'Who approves it?', conversation: e[0].id });
+  assert.ok(more.at(-1).records.some(r => r.id === 'DOC-01.1'));
+  assert.equal((await (await call(base, '/api/conversations/' + e[0].id, { cookie: maya })).json()).messages.length, 4);
+  assert.equal((await call(base, '/api/conversations/' + e[0].id, { cookie: tom })).status, 404);
+  assert.equal((await call(base, '/api/ask', { method: 'POST', cookie: tom, body: { question: 'x', conversation: e[0].id } })).status, 404);
+});
+
+test('a change in a source system reaches the answers after a sync', async () => {
+  const maya = await signIn('maya'), f = path.join(dataDir, 'erp/inventory.csv');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('component,8,20', 'component,30,20'));
+  const erp = (await (await call(base, '/api/sync', { method: 'POST', body: {}, cookie: maya })).json()).find(s => s.id === 'erp');
+  assert.deepEqual([erp.last.added, erp.last.updated, erp.last.removed], [0, 1, 0]);
+  assert.ok(!(await (await call(base, '/api/findings', { cookie: maya })).json()).some(x => x.id === 'shortage:SO-2051'));
+});
+
+test('an uploaded document is searchable at once, keeps its permissions and survives a sync', async () => {
+  const dev = await signIn('dev'), tom = await signIn('tom');
+  assert.equal((await call(base, '/api/documents', { method: 'POST', cookie: dev, body: { title: 'Zebra insurance', text: '## Cover\nThe zebra policy covers floods.', groups: 'team' } })).status, 200);
+  await call(base, '/api/sync', { method: 'POST', body: {}, cookie: dev });
+  const find = async c => (await (await call(base, '/api/search?q=zebra+floods', { cookie: c })).json()).length;
+  assert.deepEqual([await find(dev), await find(tom)], [1, 0]);
+});
+
+test('ingest needs the token and refuses broken rows without damage', async () => {
+  const send = (rows, t = 'secret') => call(base, '/api/ingest', { method: 'POST', body: { system: 'crm', kind: 'deals', rows }, headers: { authorization: 'Bearer ' + t } });
+  assert.equal((await send([], 'wrong!')).status, 401);
+  assert.equal((await send([{ id: 'D-900', account: 'NOPE' }])).status, 400);
+  assert.equal((await send([{ id: 'D-900', account: 'ACC-07', name: 'Linden spare pump', stage: 'Won', amount: 4950, discount_pct: 0, close_date: '2026-12-01', erp_order: '', promised_delivery: '', note: '' }])).status, 200);
+  const maya = await signIn('maya');
+  assert.ok((await (await call(base, '/api/findings', { cookie: maya })).json()).some(f => f.id === 'handoff:D-900'));
+});
+
+test('handling a finding is saved and logged', async () => {
+  const maya = await signIn('maya');
+  const r = await (await call(base, '/api/findings', { method: 'POST', cookie: maya, body: { id: 'fraud:EM-09', handled: true } })).json();
+  assert.equal(r.find(f => f.id === 'fraud:EM-09').handled.by, 'Maya Okafor');
+  assert.ok((await (await call(base, '/api/activity', { cookie: maya })).json()).some(a => a.action === 'finding handled'));
+});
+
+test('the Claude SDK path runs a tool, streams, and drops a citation the model invented', async () => {
+  const ines = await signIn('ines', claudeBase);
+  const e = await askIt(claudeBase, ines, { question: 'What is our stock of MV-75?' });
+  assert.ok(e.some(x => x.type === 'step') && e.filter(x => x.type === 'text').length === 3);
+  const d = e.at(-1);
+  assert.deepEqual([d.mode, d.cited, d.rejected], ['claude', ['DOC-14.1'], ['DOC-11.1']]);
+  assert.equal(calls[0].model, 'claude-opus-5-6');
+  assert.ok(!JSON.stringify(calls).includes('$84,000'));
+});
