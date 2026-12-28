@@ -7,7 +7,7 @@ import { tokens } from './text.js';
 const c = (...ids) => ids.flat().filter(Boolean).map(id => `[[${typeof id === 'string' ? id : id.id}]]`).join('');
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const first = s => s[0].toUpperCase() + s.slice(1);
-const finding = s => `${s.title}. ${s.detail} ${c(s.evidence.slice(0, 4))}`;
+const finding = s => `${s.title}. ${s.detail} ${c(s.evidence)}`;
 
 export function compose(brain, user, question, evidence) {
   const q = question.toLowerCase(), asks = re => re.test(q);
@@ -24,11 +24,11 @@ export function compose(brain, user, question, evidence) {
   // What needs attention
   if (!company && !ids.size && signals.length > 3) {
     const top = signals.slice().sort((a, b) => b.amount - a.amount).slice(0, 5);
-    return answer(`${signals.length} things need attention. These are the largest by value.`, top.map(s => `**${s.title}.** ${s.action} ${c(s.evidence.slice(0, 3))}`));
+    return answer(`${signals.length} things need attention. These are the largest by value.`, top.map(s => `**${s.title}.** ${s.action} ${c(s.evidence)}`));
   }
 
   // Money questions from someone who can't read invoices
-  if (asks(/\b(owe[ds]?|invoices?|overdue|unpaid|past due)\b/) && !list('invoice').length) return answer("I can't see any invoices with your access, so I can't tell you what is owed or paid. The finance team can.");
+  if (asks(/\b(owe[ds]?|invoices?|overdue|unpaid|past due)\b/) && !list('invoice').length) return answer(user.sources && !user.sources.includes('erp') ? 'Invoices are in the ERP, which you left out of this question. Add it and ask again.' : "I can't see any invoices with your access, so I can't tell you what is owed or paid. The finance team can.");
 
   // Totals
   if (evidence.totals.length) {
@@ -84,7 +84,7 @@ export function compose(brain, user, question, evidence) {
   const found = quotes(3), strong = found.best >= 0.72;
   const own = signals.filter(s => company ? s.companies.includes(company.id) : true);
   const policy = asks(/\b(policy|contract|agreement|terms|allowed|rule|warranty|what happens (when|if)|may i|can i|how (much|many|long))\b/);
-  if (found.length && ((policy && found.best >= 0.55) || (strong && !own.length) || (!company && found.best >= 0.6))) return answer(found[0], found.slice(1), policy && own.length && !asks(/\bhow long\b/) ? `${own[0].title}. ${own[0].action} ${c(own[0].evidence.slice(0, 2))}` : '');
+  if (found.length && ((policy && found.best >= 0.55) || (strong && !own.length) || (!company && found.best >= 0.6))) return answer(found[0], found.slice(1), policy && own.length && !asks(/\bhow long\b/) ? `${own[0].title}. ${own[0].action} ${c(own[0].evidence)}` : '');
 
   if (asks(/\b(backup|alternative|second source|replace\w*|instead of|other supplier)\b/) && options().length && !company) return answer(options()[0], options().slice(1));
 

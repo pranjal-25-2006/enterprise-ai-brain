@@ -61,7 +61,7 @@ export function findSignals({ records, companies, asOf }) {
       const [, pct, cap] = terms?.text.match(/charged at ([\d.]+)% .*?cap of ([\d.]+)%/s) || [];
       const charge = pct ? order.fields.amount * Math.min(Number(cap), Number(pct) * Math.ceil(late / 7)) / 100 : 0;
       push({
-        id: 'shortage:' + order.id, kind: 'Late order', severity: 'high', companies: order.companies, amount: order.fields.amount,
+        id: 'shortage:' + order.id, ships, kind: 'Late order', severity: 'high', companies: order.companies, amount: order.fields.amount,
         title: `${company(order.companies[0]).name} order will miss its date by ${late} days`,
         detail: `${order.id} needs ${need} ${part.id} kits and ${used} are available. The other ${missing} arrive on ${prettyDate(ready)}, so the last pumps ship on ${prettyDate(ships)} instead of ${prettyDate(order.fields.promised_date)}.${charge ? ` The contract's late charge would be ${usd(charge)}.` : ''}`,
         action: 'Agree a part delivery in writing or approve a second source for the missing kits.', evidence: [order, part, source, source && get(out.find(s => s.id === 'po-date:' + source.id)?.evidence[1]), assembly, terms]

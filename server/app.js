@@ -6,10 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { openDb, audit, sha } from './db.js';
 import { KINDS, loadRaw, pullAll, store, syncAll } from './sync.js';
 import { connectors as fileConnectors, loadCompany } from './connectors/files.js';
-import { seedUsers, login, logout, currentUser, cookie, limiter } from './auth.js';
+import { seedUsers, hashPassword, checkPassword, login, logout, currentUser, cookie, limiter } from './auth.js';
 import { createBrain } from '../core/brain.js';
 import { ask } from '../core/ask.js';
 import { evaluate } from '../core/quality.js';
+import { overview, suggestions, access, canSee, restsOn, SYSTEMS, TEAMS } from '../core/overview.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
@@ -48,13 +49,13 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
   const conversation = async (user, id) => {
     const c = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && await db.get('SELECT id, title, updated_at FROM {conversations} WHERE id = $1 AND user_id = $2', id, user.id);
     if (!c) throw fail(404, 'Conversation not found.');
-    return { ...c, messages: await db.all('SELECT role, content, meta FROM {messages} WHERE conversation_id = $1 ORDER BY id', id) };
+    return { ...c, messages: await db.all('SELECT id, role, content, meta FROM {messages} WHERE conversation_id = $1 ORDER BY id', id) };
   };
 
   // [method, pattern, handler, isPublic]
   const routes = [
     ['GET', /^\/api\/health$/, () => ({ ok: true, records: brain.records.length }), true],
-    ['GET', /^\/api\/login$/, () => ({ company: company.name, users: company.users.map(({ id, name, title }) => ({ id, name, title })) }), true],
+    ['GET', /^\/api\/login$/, async () => ({ company: company.name, users: demoFirst(await db.all('SELECT id, name, title FROM {users} WHERE NOT disabled ORDER BY added, id')) }), true],
     ['POST', /^\/api\/login$/, async ({ body, req, res }) => {
       if (!loginLimit(req.socket.remoteAddress)) throw fail(429, 'Too many tries. Wait a minute.');
       const token = await login(db, String(body.user || ''), String(body.password || ''));
@@ -73,9 +74,10 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
     }, true],
 
     ['GET', /^\/api\/me$/, async ({ user }) => ({
-      mode: 'server', claude: Boolean(model), company: company.name, asOf: brain.asOf, user, counts: brain.counts(user), examples: saved.filter(s => s.user === user.id).map(s => s.question),
+      mode: 'server', claude: Boolean(model), company: company.name, asOf: brain.asOf, user, counts: brain.counts(user), examples: suggestions(user, company.users, saved, golden),
       openFindings: (await findings(user)).filter(f => !f.handled).length
     })],
+    ['GET', /^\/api\/overview$/, async ({ user }) => overview(brain, user, await findings(user))],
     ['GET', /^\/api\/findings$/, ({ user }) => findings(user)],
     ['POST', /^\/api\/findings$/, async ({ user, body }) => {
       const s = (await findings(user)).find(x => x.id === body.id);
@@ -111,9 +113,64 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
     ['GET', /^\/api\/conversations$/, ({ user }) => db.all('SELECT id, title, updated_at FROM {conversations} WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 30', user.id)],
     ['GET', /^\/api\/conversations\/([\w-]+)$/, ({ user, args }) => conversation(user, args[0])],
     ['DELETE', /^\/api\/conversations\/([\w-]+)$/, async ({ user, args }) => { await conversation(user, args[0]); await db.all('DELETE FROM {conversations} WHERE id = $1', args[0]); return { ok: true }; }],
+
+    // Saved answers are copied from the stored conversation, so nobody can save words the engine never wrote.
+    ['GET', /^\/api\/saved$/, ({ user }) => savedFor(user)],
+    ['POST', /^\/api\/saved$/, async ({ user, body }) => {
+      const a = Number.isSafeInteger(body.message) && await db.get("SELECT m.id, m.conversation_id, m.content, m.meta FROM {messages} m JOIN {conversations} c ON c.id = m.conversation_id WHERE m.id = $1 AND c.user_id = $2 AND m.role = 'assistant'", body.message, user.id) || missing();
+      const q = await db.get("SELECT content FROM {messages} WHERE conversation_id = $1 AND id < $2 AND role = 'user' ORDER BY id DESC LIMIT 1", a.conversation_id, a.id);
+      await db.all('INSERT INTO {saved_answers} (id, user_id, question, content, meta, read) VALUES ($1, $2, $3, $4, $5, $6)', crypto.randomUUID(), user.id, q.content, a.content, JSON.stringify({ mode: a.meta.mode }), restsOn(a.meta));
+      await audit(db, user.id, 'answer saved', { question: q.content.slice(0, 200) });
+      return savedFor(user);
+    }],
+    ['POST', /^\/api\/saved\/([0-9a-f-]{36})$/, async ({ user, args, body }) => {
+      const row = await db.get('UPDATE {saved_answers} SET shared = $3 WHERE id = $1 AND user_id = $2 RETURNING question', args[0], user.id, body.shared === true) || missing();
+      await audit(db, user.id, body.shared === true ? 'answer shared' : 'answer unshared', { question: row.question.slice(0, 200) });
+      return savedFor(user);
+    }],
+    ['DELETE', /^\/api\/saved\/([0-9a-f-]{36})$/, async ({ user, args }) => { await db.get('DELETE FROM {saved_answers} WHERE id = $1 AND user_id = $2 RETURNING id', args[0], user.id) || missing(); return savedFor(user); }],
+
+    ['GET', /^\/api\/team$/, ({ user }) => { exec(user); return team(); }],
+    ['POST', /^\/api\/team$/, async ({ user, body }) => {
+      exec(user);
+      const name = String(body.name || '').replaceAll('\0', '').trim().slice(0, 80), title = String(body.title || '').replaceAll('\0', '').trim().slice(0, 80), pass = String(body.password || ''), groups = [...new Set([body.groups].flat())];
+      if (!name || !title) throw fail(400, 'Add a name and a job title.');
+      if (!groups.length || !groups.every(g => TEAMS.includes(g))) throw fail(400, 'Choose at least one team.');
+      if (pass.length < 8 || pass.length > 200) throw fail(400, 'The password needs at least 8 characters.');
+      const base = name.normalize('NFD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'person';
+      let id = base;
+      for (let n = 2; !await db.get('INSERT INTO {users} (id, name, title, groups, password) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING RETURNING id', id, name, title, groups, hashPassword(pass)); n++) id = `${base}-${n}`;
+      await audit(db, user.id, 'person added', { name, groups });
+      return team();
+    }],
+    ['POST', /^\/api\/team\/([\w-]+)$/, async ({ user, args, body }) => {
+      exec(user); notDemo(args[0]);
+      if (args[0] === user.id) throw fail(400, "You can't turn off your own access.");
+      const row = await db.get('UPDATE {users} SET disabled = $2 WHERE id = $1 RETURNING name', args[0], body.disabled === true) || missing();
+      if (body.disabled === true) await db.all('DELETE FROM {sessions} WHERE user_id = $1', args[0]);
+      await audit(db, user.id, body.disabled === true ? 'access turned off' : 'access turned on', { name: row.name });
+      return team();
+    }],
+    ['POST', /^\/api\/password$/, async ({ user, body }) => {
+      notDemo(user.id);
+      if (!loginLimit('password ' + user.id)) throw fail(429, 'Too many tries. Wait a minute.');
+      const now = await db.get('SELECT password FROM {users} WHERE id = $1', user.id), next = String(body.next || '');
+      if (!checkPassword(String(body.current || ''), now.password)) throw fail(400, 'The current password is wrong.');
+      if (next.length < 8 || next.length > 200) throw fail(400, 'The password needs at least 8 characters.');
+      await db.all('UPDATE {users} SET password = $2 WHERE id = $1', user.id, hashPassword(next));
+      await audit(db, user.id, 'password changed', {});
+      return { ok: true };
+    }],
     ['POST', /^\/api\/ask$/, answer]
   ];
   const missing = () => { throw fail(404, 'Not found, or outside your access.'); };
+
+  // The demo people share one published password, so a visitor must not be able to lock the others out.
+  const notDemo = id => { if (company.users.some(u => u.id === id)) throw fail(400, 'The demo people are fixed. Add a person to try this.'); };
+  const place = id => { const i = company.users.findIndex(u => u.id === id); return i < 0 ? company.users.length : i; }, demoFirst = list => list.sort((a, b) => place(a.id) - place(b.id));
+  const savedFor = async user => (await db.all('SELECT s.id, s.user_id, s.question, s.content, s.meta, s.read, s.shared, s.at, u.name FROM {saved_answers} s JOIN {users} u ON u.id = s.user_id WHERE s.user_id = $1 OR s.shared ORDER BY s.at DESC LIMIT 200', user.id))
+    .filter(a => canSee(brain, user, a)).map(({ user_id, read, ...a }) => ({ ...a, mine: user_id === user.id }));
+  const team = async () => demoFirst(await db.all('SELECT id, name, title, groups, disabled FROM {users} ORDER BY added, id')).map(p => ({ ...p, demo: company.users.some(u => u.id === p.id), access: access(brain, p) }));
 
   const ingest = (system, rows, origin, userId) => oneAtATime(async () => {
     // Build with the new rows before committing, so a malformed row is refused instead of breaking the index.
@@ -130,6 +187,9 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
     const question = String(body.question || '').replaceAll('\0', '').trim();
     if (!question || question.length > 2000) throw fail(400, 'Ask a question of up to 2,000 characters.');
     if (!askLimit(user.id)) throw fail(429, 'Too many questions at once. Wait a minute.');
+    const chosen = [body.sources || []].flat();
+    if (!chosen.every(s => SYSTEMS.includes(s))) throw fail(400, 'Unknown system.');
+    const reader = chosen.length && chosen.length < SYSTEMS.length ? { ...user, sources: chosen } : user;
     const history = body.conversation ? (await conversation(user, String(body.conversation))).messages.map(({ role, content }) => ({ role, content })) : [];
     const id = body.conversation ? String(body.conversation) : crypto.randomUUID();
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -137,13 +197,15 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
     send({ type: 'conversation', id });
     let last;
     try {
-      for await (const e of ask({ brain, company, user, question, history, model, saved })) { last = e; send(e); }
-      await db.transaction(async t => {
+      for await (const e of ask({ brain, company, user: reader, question, history, model, saved })) { last = e; send(e); }
+      const message = await db.transaction(async t => {
         await t.all('INSERT INTO {conversations} (id, user_id, title) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET updated_at = now()', id, user.id, question.slice(0, 90));
         await t.all("INSERT INTO {messages} (conversation_id, role, content, meta) VALUES ($1, 'user', $2, '{}')", id, question);
-        await t.all("INSERT INTO {messages} (conversation_id, role, content, meta) VALUES ($1, 'assistant', $2, $3)", id, last.text, JSON.stringify({ mode: last.mode, note: last.note, cited: last.cited, records: last.records }));
+        const row = await t.get("INSERT INTO {messages} (conversation_id, role, content, meta) VALUES ($1, 'assistant', $2, $3) RETURNING id", id, last.text, JSON.stringify({ mode: last.mode, note: last.note, cited: last.cited, records: last.records, sources: reader.sources }));
         await audit(t, user.id, 'question', { question: question.slice(0, 200), answered_by: last.mode, read: last.records.length, cited: last.cited });
+        return row.id;
       });
+      send({ type: 'stored', message });
     } catch (e) { console.error(e); send({ type: 'error', message: 'Something went wrong while answering. Try again.' }); }
     res.end();
   }

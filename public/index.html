@@ -3,21 +3,25 @@
 <head>
 <meta charset="utf-8">
 <title>Throughline company brain</title>
-<meta name="claude:search" content="A demo of an enterprise AI brain for a made-up pump maker. Ask a question and get an answer with sources from the CRM, ERP, email and documents, drawn as four coloured lines meeting at one answer. Also lists problems found by comparing the systems, a page per company, source status and a retrieval test. Also known as enterprise search or a company knowledge assistant.">
+<meta name="claude:search" content="A demo of an enterprise AI brain for a made-up pump maker. A dashboard charts deliveries, unpaid invoices, deals and stock from the CRM, ERP, email and documents, and lists problems found by comparing them. Ask a question and get an answer with its sources. Also has saved answers, a page per company, team access and a quality test. Burgundy and white, with four coloured lines meeting at one point. Also known as enterprise search or a company knowledge assistant.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="throughline-mode" content="server">
 <link rel="icon" href="./icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&display=swap">
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<header class="top" id="top" hidden>
-  <a class="brand" href="#ask"><svg viewBox="0 0 34 24" width="34" height="24" aria-hidden="true"><path d="M2 3h8c8 0 6 9 14 9M2 9h7c7 0 7 3 15 3M2 15h7c7 0 7-3 15-3M2 21h8c8 0 6-9 14-9" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="28" cy="12" r="4.4" fill="none" stroke="currentColor" stroke-width="2.6"/></svg>Throughline</a>
-  <nav id="nav" aria-label="Main"></nav>
-  <div class="who" id="who"></div>
-</header>
-<main id="main" tabindex="-1"><p class="wait">Loading the company's records…</p></main>
-<footer id="foot" hidden></footer>
+<div id="app" class="bare">
+  <aside id="side" hidden>
+    <a class="brand" href="#overview"><svg viewBox="0 0 34 24" width="34" height="24" aria-hidden="true"><g fill="none" stroke-width="2.6"><path d="M2 3h8c8 0 6 9 14 9" stroke="var(--crm-l)"/><path d="M2 9h7c7 0 7 3 15 3" stroke="var(--erp-l)"/><path d="M2 15h7c7 0 7-3 15-3" stroke="var(--mail-l)"/><path d="M2 21h8c8 0 6-9 14-9" stroke="var(--docs-l)"/><circle cx="28" cy="12" r="4.4" stroke="#fff"/></g></svg><span>Throughline</span></a>
+    <nav id="nav" aria-label="Main"></nav>
+    <p id="foot"></p>
+  </aside>
+  <div id="page">
+    <header id="top" hidden><form id="quick" role="search"><input id="quick-q" type="search" maxlength="2000" placeholder="Ask anything about the company" aria-label="Ask a question" autocomplete="off"></form><div id="who"></div></header>
+    <main id="main" tabindex="-1"><p class="wait">Loading the company's records…</p></main>
+  </div>
+</div>
 <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
 <script type="module" src="./app.js"></script>
 </body>

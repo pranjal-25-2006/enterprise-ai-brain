@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS "$S".conversations (id uuid PRIMARY KEY, user_id text
 CREATE TABLE IF NOT EXISTS "$S".messages (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, conversation_id uuid NOT NULL REFERENCES "$S".conversations(id) ON DELETE CASCADE, role text NOT NULL, content text NOT NULL, meta jsonb NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS "$S".finding_state (finding_id text PRIMARY KEY, status text NOT NULL, user_id text NOT NULL REFERENCES "$S".users(id), at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS "$S".audit (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), user_id text, action text NOT NULL, detail jsonb NOT NULL);
+ALTER TABLE "$S".users ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS added timestamptz NOT NULL DEFAULT now();
+CREATE TABLE IF NOT EXISTS "$S".saved_answers (id uuid PRIMARY KEY, user_id text NOT NULL REFERENCES "$S".users(id) ON DELETE CASCADE, question text NOT NULL, content text NOT NULL, meta jsonb NOT NULL, read text[] NOT NULL, shared boolean NOT NULL DEFAULT false, at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS sync_runs_by_system ON "$S".sync_runs(system, id DESC);
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON "$S".messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS conversations_by_user ON "$S".conversations(user_id, updated_at DESC);

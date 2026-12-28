@@ -4,7 +4,8 @@ import { normalise, usd } from './normalise.js';
 import { companiesIn, idsIn } from './entities.js';
 import { findSignals } from './signals.js';
 
-export const canRead = (user, record) => record.groups.includes('all') || record.groups.some(g => user.groups.includes(g));
+// user.sources, when set, narrows one question to the chosen systems. Every read goes through here, so nothing else has to know.
+export const canRead = (user, record) => (!user.sources || user.sources.includes(record.source)) && (record.groups.includes('all') || record.groups.some(g => user.groups.includes(g)));
 
 export function createBrain(raw) {
   const { asOf } = raw.company;
@@ -48,7 +49,7 @@ export function createBrain(raw) {
     const terms = queryTerms(question);
     const found = signalsFor(user).map(s => ({
       s, score: signalIndex.score(terms, s.id) + (s.companies.some(c => named.has(c)) ? 3 : 0) + (s.evidence.some(e => ids.includes(e)) ? 5 : 0) + (broad ? 20 : 0)
-    })).filter(x => x.score > 4 && (!named.size || x.s.companies.some(c => named.has(c)) || x.s.evidence.some(e => ids.includes(e) || byId.get(e).companies.some(c => named.has(c))))).sort((a, b) => b.score - a.score).slice(0, broad ? 9 : 3).map(x => x.s);
+    })).filter(x => x.score > 4 && (!named.size || x.s.companies.some(c => named.has(c)) || x.s.evidence.some(e => ids.includes(e) || byId.get(e).companies.some(c => named.has(c))))).sort((a, b) => b.score - a.score).slice(0, broad ? 20 : 3).map(x => x.s);
 
     const picked = new Map();
     const take = r => { if (r && canRead(user, r) && !picked.has(r.id) && picked.size < (broad ? 30 : limit + 6)) picked.set(r.id, r); };

@@ -49,7 +49,8 @@ after(async () => {
 });
 
 const call = (b, p, { method = 'GET', body, cookie = '', headers = {} } = {}) => fetch(b + p, { method, headers: { cookie, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body && JSON.stringify(body) });
-const signIn = async (user, b = base) => { const r = await call(b, '/api/login', { method: 'POST', body: { user, password: 'kestrel-demo' } }); assert.equal(r.status, 200); return r.headers.get('set-cookie').split(';')[0]; };
+const cookies = new Map();   // sign-in is rate limited, so each person signs in once
+const signIn = async (user, b = base) => { const key = b + user; if (!cookies.has(key)) { const r = await call(b, '/api/login', { method: 'POST', body: { user, password: 'kestrel-demo' } }); assert.equal(r.status, 200); cookies.set(key, r.headers.get('set-cookie').split(';')[0]); } return cookies.get(key); };
 const askIt = async (b, cookie, body) => (await (await call(b, '/api/ask', { method: 'POST', body, cookie })).text()).trim().split('\n').map(JSON.parse);
 
 test('nothing is readable without signing in', async () => {
@@ -72,9 +73,9 @@ test('each person sees their own records only', async () => {
 test('questions stream, are stored, and stay private to the person', async () => {
   const maya = await signIn('maya'), tom = await signIn('tom');
   const e = await askIt(base, maya, { question: 'Can we sign the Castellan deal in January?' });
-  assert.deepEqual([e[0].type, e[1].type, e.at(-1).mode], ['conversation', 'evidence', 'saved']);
+  assert.deepEqual([e[0].type, e[1].type, e.at(-2).mode], ['conversation', 'evidence', 'saved']);
   const more = await askIt(base, maya, { question: 'Who approves it?', conversation: e[0].id });
-  assert.ok(more.at(-1).records.some(r => r.id === 'DOC-01.1'));
+  assert.ok(more.at(-2).records.some(r => r.id === 'DOC-01.1'));
   assert.equal((await (await call(base, '/api/conversations/' + e[0].id, { cookie: maya })).json()).messages.length, 4);
   assert.equal((await call(base, '/api/conversations/' + e[0].id, { cookie: tom })).status, 404);
   assert.equal((await call(base, '/api/ask', { method: 'POST', cookie: tom, body: { question: 'x', conversation: e[0].id } })).status, 404);
@@ -119,6 +120,58 @@ test('a scheduled sync leaves the database alone when no file changed', async ()
   assert.equal(await runs(), before);
 });
 
+test('the dashboard counts only what the person can read', async () => {
+  const get = async who => (await call(base, '/api/overview', { cookie: await signIn(who) })).json();
+  const [maya, tom, ines] = await Promise.all(['maya', 'tom', 'ines'].map(get));
+  assert.equal(maya.unpaid.total, 196800);
+  assert.ok(!('unpaid' in tom) && !JSON.stringify(tom).includes('INV-'));
+  assert.ok(!('pipeline' in ines) && !JSON.stringify(ines).includes('D-1'));
+  assert.equal((await call(base, '/api/overview')).status, 401);
+});
+
+test('a question can be limited to chosen systems', async () => {
+  const maya = await signIn('maya');
+  const e = await askIt(base, maya, { question: 'What is the late delivery charge for Brightwater?', sources: ['docs'] });
+  assert.ok(e.at(-2).records.length && e.at(-2).records.every(r => r.source === 'docs'));
+  assert.equal((await call(base, '/api/ask', { method: 'POST', cookie: maya, body: { question: 'x', sources: ['payroll'] } })).status, 400);
+});
+
+test('saved answers stay private, and a shared one reaches only people who can read its sources', async () => {
+  const maya = await signIn('maya'), tom = await signIn('tom'), dev = await signIn('dev');
+  const keep = async question => { const m = (await askIt(base, maya, { question })).at(-1).message; assert.equal((await call(base, '/api/saved', { method: 'POST', cookie: tom, body: { message: m } })).status, 404); return (await (await call(base, '/api/saved', { method: 'POST', cookie: maya, body: { message: m } })).json())[0]; };
+  const secret = await keep('Who owes us money and is overdue?');
+  const list = async c => (await (await call(base, '/api/saved', { cookie: c })).json()).map(a => a.id);
+  assert.deepEqual([await list(tom), await list(dev)], [[], []]);
+  assert.equal((await call(base, '/api/saved/' + secret.id, { method: 'POST', cookie: tom, body: { shared: true } })).status, 404);
+  await call(base, '/api/saved/' + secret.id, { method: 'POST', cookie: maya, body: { shared: true } });
+  assert.deepEqual(await list(tom), []);
+  const open = await keep('How many leave days can I carry over?');
+  await call(base, '/api/saved/' + open.id, { method: 'POST', cookie: maya, body: { shared: true } });
+  const readable = (await Promise.all([...open.content.matchAll(/\[\[([^\]]+)/g)].map(m => call(base, '/api/records/' + m[1], { cookie: tom })))).every(r => r.status === 200);
+  assert.ok(readable && (await list(tom)).includes(open.id));
+  assert.equal((await call(base, '/api/saved/' + open.id, { method: 'DELETE', cookie: tom })).status, 404);
+  assert.equal((await call(base, '/api/saved/' + open.id, { method: 'DELETE', cookie: maya })).status, 200);
+});
+
+test('leadership can add a colleague, who gets only their teams, and can turn access off', async () => {
+  const maya = await signIn('maya'), tom = await signIn('tom'), person = { name: 'Zoë Park', title: 'Buyer', groups: ['ops'], password: 'first-password' };
+  assert.equal((await call(base, '/api/team', { cookie: tom })).status, 403);
+  assert.equal((await call(base, '/api/team', { method: 'POST', cookie: tom, body: person })).status, 403);
+  assert.equal((await call(base, '/api/team', { method: 'POST', cookie: maya, body: { ...person, groups: ['root'] } })).status, 400);
+  const team = await (await call(base, '/api/team', { method: 'POST', cookie: maya, body: person })).json(), zoe = team.at(-1);
+  assert.deepEqual([zoe.name, zoe.groups, team[0].id], ['Zoë Park', ['ops'], 'maya']);
+  const login = password => call(base, '/api/login', { method: 'POST', body: { user: zoe.id, password } });
+  const cookie = (await login(person.password)).headers.get('set-cookie').split(';')[0];
+  assert.equal((await call(base, '/api/records/INV-3251', { cookie })).status, 404);
+  assert.equal((await call(base, '/api/password', { method: 'POST', cookie, body: { current: 'wrong', next: 'second-password' } })).status, 400);
+  assert.equal((await call(base, '/api/password', { method: 'POST', cookie, body: { current: person.password, next: 'second-password' } })).status, 200);
+  assert.equal((await login(person.password)).status, 401);
+  await call(base, '/api/team/' + zoe.id, { method: 'POST', cookie: maya, body: { disabled: true } });
+  assert.equal((await call(base, '/api/me', { cookie })).status, 401);
+  assert.equal((await login('second-password')).status, 401);
+  assert.equal((await call(base, '/api/team/tom', { method: 'POST', cookie: maya, body: { disabled: true } })).status, 400);
+});
+
 test('handling a finding is saved and logged', async () => {
   const maya = await signIn('maya');
   const r = await (await call(base, '/api/findings', { method: 'POST', cookie: maya, body: { id: 'fraud:EM-09', handled: true } })).json();
@@ -130,7 +183,7 @@ test('the Claude SDK path runs a tool, streams, and drops a citation the model i
   const ines = await signIn('ines', claudeBase);
   const e = await askIt(claudeBase, ines, { question: 'What is our stock of MV-75?' });
   assert.ok(e.some(x => x.type === 'step') && e.filter(x => x.type === 'text').length === 3);
-  const d = e.at(-1);
+  const d = e.at(-2);
   assert.deepEqual([d.mode, d.cited, d.rejected], ['claude', ['DOC-14.1'], ['DOC-11.1']]);
   assert.equal(calls[0].model, 'claude-opus-5-6');
   assert.ok(!JSON.stringify(calls).includes('$84,000'));
