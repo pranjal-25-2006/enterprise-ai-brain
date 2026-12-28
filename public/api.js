@@ -13,7 +13,7 @@ const post = (path, body = {}) => request(path, { method: 'POST', body });
 const e = encodeURIComponent;
 
 const server = {
-  me: () => request('/api/me'), people: () => request('/api/login'), login: (user, password) => post('/api/login', { user, password }), logout: () => post('/api/logout'),
+  me: () => request('/api/me'), people: () => request('/api/login'), login: (user, password) => post('/api/login', { user, password }), visit: user => post('/api/demo', { user }), logout: () => post('/api/logout'),
   overview: () => request('/api/overview'), findings: () => request('/api/findings'), handle: (id, handled) => post('/api/findings', { id, handled }),
   companies: () => request('/api/companies'), company: id => request('/api/companies/' + e(id)), record: id => request('/api/records/' + e(id)), search: q => request('/api/search?q=' + e(q)),
   sources: () => request('/api/sources'), sync: () => post('/api/sync'), addDocument: d => post('/api/documents', d),

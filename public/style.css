@@ -176,7 +176,7 @@ dl{display:grid;grid-template-columns:minmax(110px,auto) minmax(0,1fr);gap:7px 2
 .bare main{max-width:none;padding:0}
 .login{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-height:100vh}
 .art{background:var(--wine);color:#fff;padding:clamp(24px,5vw,72px);display:grid;gap:18px;align-content:center}.art h1{font-size:clamp(2.2rem,5vw,4rem);line-height:1;max-width:12ch}.art p{color:var(--rose);font-size:1.12rem;max-width:52ch;margin-bottom:28px}
-.login .form{display:grid;gap:18px;align-content:center;padding:clamp(24px,5vw,72px);max-width:520px;width:100%}.login .form h2{font-size:1.6rem}.login .btn{justify-self:stretch}
+.login .form{display:grid;gap:18px;align-content:center;padding:clamp(24px,5vw,72px);max-width:520px;width:100%}.login .form h2{font-size:1.6rem}.login .btn{justify-self:stretch}.login .people{gap:10px}.login .people .btn{display:flex;align-items:center;gap:14px;justify-content:flex-start;text-align:left;padding:12px 14px;height:auto}.login .people .id{display:grid;line-height:1.35}.login .people .soft{font-weight:400;font-size:.92rem}
 
 @media(max-width:1180px){.askhome{grid-template-columns:minmax(0,1fr)}.rail{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}.hero{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:900px){

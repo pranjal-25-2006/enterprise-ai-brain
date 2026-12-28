@@ -188,3 +188,27 @@ test('the Claude SDK path runs a tool, streams, and drops a citation the model i
   assert.equal(calls[0].model, 'claude-opus-5-6');
   assert.ok(!JSON.stringify(calls).includes('$84,000'));
 });
+
+test('the public demo has no passwords, starts over each day, and its copies see each other\'s changes', async () => {
+  const options = { databaseUrl, schema: run + '_c', dataDir, openDemo: true, address: () => '1' };
+  const one = await createApp(options), two = await createApp(options);
+  try {
+    const [a, b] = [await listen(one.server), await listen(two.server)];
+    const post = (base, path, body, cookie = '') => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+    const enter = async (base, user) => (await post(base, '/api/demo', { user })).headers.get('set-cookie').split(';')[0];
+    assert.equal((await post(a, '/api/login', { user: 'maya', password: 'kestrel-demo' })).status, 403);
+    assert.equal((await post(a, '/api/demo', { user: 'nobody' })).status, 404);
+    assert.equal((await fetch(a + '/api/me')).status, 401);
+    const maya = await enter(a, 'maya'), find = async () => (await (await fetch(b + '/api/search?q=zeppelin', { headers: { cookie: maya } })).json()).some(r => r.title.includes('Zeppelin') || r.body?.includes('zeppelin'));
+    assert.equal(await find(), false);
+    assert.equal((await post(a, '/api/documents', { title: 'Zeppelin policy', text: 'Every zeppelin needs a pump.', groups: 'all' }, maya)).status, 200);
+    assert.equal(await find(), true);
+    await one.db.all("UPDATE {audit} SET at = at - interval '1 day'");
+    await enter(b, 'tom');
+    assert.equal(await find(), false);
+    assert.equal((await one.db.get("SELECT count(*) FROM {audit} WHERE action = 'demo reset'")).count, 1);
+  } finally { await one.db.all(`DROP SCHEMA "${one.db.schema}" CASCADE`); await one.close(); await two.close(); }
+});
+test('a normal server has no way in without a password', async () => {
+  assert.equal((await fetch(base + '/api/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"user":"maya"}' })).status, 404);
+});

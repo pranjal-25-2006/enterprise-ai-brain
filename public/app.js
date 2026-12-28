@@ -348,7 +348,7 @@ async function refresh() { me = await api.me(); drawWho(); drawNav(location.hash
 function drawWho() {
   $('who').replaceChildren(h('span.face', {}, initials(me.user.name)), ...(mode === 'static'
     ? [h('select', { id: 'person', 'aria-label': 'View as', onchange: async e => { api.switchUser(e.target.value); newThread(); await refresh(); if (location.hash.startsWith('#company-')) location.hash = 'companies'; else route(); } }, me.users.map(u => h('option', { value: u.id, selected: u.id === me.user.id }, `${u.name}, ${u.title.toLowerCase()}`)))]
-    : [h('span.id', {}, h('strong', {}, me.user.name), h('span.soft', {}, me.user.title)), h('button.btn', { onclick: changePassword }, 'Password'), h('button.btn', { onclick: async () => { await api.logout(); newThread(); location.hash = ''; showLogin(); } }, 'Sign out')]));
+    : [h('span.id', {}, h('strong', {}, me.user.name), h('span.soft', {}, me.user.title)), me.open ? '' : h('button.btn', { onclick: changePassword }, 'Password'), h('button.btn', { onclick: async () => { await api.logout(); newThread(); location.hash = ''; showLogin(); } }, me.open ? 'Switch person' : 'Sign out')]));
 }
 const shell = on => { $('side').hidden = $('top').hidden = !on; $('app').className = on ? '' : 'bare'; };
 
@@ -362,8 +362,13 @@ async function showLogin() {
   shell(false); lastView = '';
   const info = await api.people(), error = h('p', { role: 'alert' });
   const user = h('select', { id: 'login-user' }, info.users.map(u => h('option', { value: u.id }, `${u.name}, ${u.title.toLowerCase()}`))), password = h('input', { id: 'login-password', type: 'password', autocomplete: 'current-password', required: true });
-  main.replaceChildren(h('div.login', {}, h('div.art', {}, h('h1', {}, 'One answer from every system'), h('p', {}, `Throughline reads the CRM, ERP, email and documents of ${info.company} together, answers with sources, and finds what no single system shows.`), art()),
-    h('form.form', { onsubmit: async e => { e.preventDefault(); try { await api.login(user.value, password.value); newThread(); start(); } catch (x) { error.textContent = x.message; } } }, h('h2', {}, 'Sign in to Throughline'), h('label', {}, 'Person', user), h('label', {}, 'Password', password), h('button.btn.main', {}, 'Sign in'), error)));
+  const enter = id => async e => { e.currentTarget.disabled = true; try { await api.visit(id); newThread(); start(); } catch (x) { e.target.closest('button').disabled = false; error.textContent = x.message; } };
+  const form = info.open
+    ? h('div.form', {}, h('h2', {}, 'Who would you like to be?'), h('p.soft', {}, 'Each person sees different records, so the same question can get a different answer.'),
+      h('div.people', {}, info.users.map(u => h('button.btn', { onclick: enter(u.id) }, h('span.face', {}, initials(u.name)), h('span.id', {}, h('strong', {}, u.name), h('span.soft', {}, u.title))))), error,
+      h('p.soft', {}, `No sign-up. ${info.company} and its records are made up. All visitors share this demo and it starts over each day, so please don't add anything private.`))
+    : h('form.form', { onsubmit: async e => { e.preventDefault(); try { await api.login(user.value, password.value); newThread(); start(); } catch (x) { error.textContent = x.message; } } }, h('h2', {}, 'Sign in to Throughline'), h('label', {}, 'Person', user), h('label', {}, 'Password', password), h('button.btn.main', {}, 'Sign in'), error);
+  main.replaceChildren(h('div.login', {}, h('div.art', {}, h('h1', {}, 'One answer from every system'), h('p', {}, `Throughline reads the CRM, ERP, email and documents of ${info.company} together, answers with sources, and finds what no single system shows.`), art()), form));
 }
 function art() {
   const rows = n => Array.from({ length: n }, (_, i) => ({ id: '', title: 'A record', issue: i % 5 === 2 }));

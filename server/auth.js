@@ -19,10 +19,13 @@ const DUMMY = hashPassword('no such user');
 export async function login(db, id, password) {
   const u = await db.get('SELECT * FROM {users} WHERE id = $1 AND NOT disabled', id);
   const ok = checkPassword(password, u?.password || DUMMY);   // same work either way, so timing does not reveal who exists
-  if (!u || !ok) return null;
+  return u && ok ? openSession(db, u.id) : null;
+}
+
+export async function openSession(db, userId) {
   const token = crypto.randomBytes(32).toString('base64url');
   await db.all('DELETE FROM {sessions} WHERE expires_at < now()');
-  await db.all('INSERT INTO {sessions} (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(hours => $3))', sha(token), u.id, HOURS);
+  await db.all('INSERT INTO {sessions} (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(hours => $3))', sha(token), userId, HOURS);
   return token;
 }
 

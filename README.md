@@ -103,6 +103,16 @@ The tests create their own schemas in that database and drop them afterwards. Th
 
 `data/quality.json` holds 44 questions with the facts each answer must state. The built-in engine gets 43 right, but it was improved after seeing them. On questions written after the engine, before any fix, it got 10 of 16 and then, after improvements, 9 of 12. Expect about that on new questions.
 
+## The public demo on Vercel
+
+1. Import this repository at [vercel.com/new](https://vercel.com/new). `vercel.json` sets the build, so leave the settings as they are.
+2. In the project, open Storage and create a new Neon database in Singapore. That adds `DATABASE_URL`.
+3. Redeploy.
+
+Visitors pick a person instead of signing in, and all share one company. The first visit of each day (UTC) **removes everything visitors added**, so never point this build at a database you want to keep. The scheduled sync, the ingest endpoint and Claude are off.
+
+`npm run build:vercel` makes the build and [`server/vercel.js`](server/vercel.js) is the function. The normal server doesn't use either.
+
 ## Limits
 
 - The connectors read export files. To connect a live system, replace one `pull` function and return the same rows.

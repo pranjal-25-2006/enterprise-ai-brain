@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { openDb, audit, sha } from './db.js';
 import { KINDS, loadRaw, pullAll, store, syncAll } from './sync.js';
 import { connectors as fileConnectors, loadCompany } from './connectors/files.js';
-import { seedUsers, hashPassword, checkPassword, login, logout, currentUser, cookie, limiter } from './auth.js';
+import { seedUsers, hashPassword, checkPassword, login, openSession, logout, currentUser, cookie, limiter } from './auth.js';
 import { createBrain } from '../core/brain.js';
 import { ask } from '../core/ask.js';
 import { evaluate } from '../core/quality.js';
@@ -16,14 +16,14 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
-export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT, 'data'), model = null, password = 'kestrel-demo', ingestToken = '', secureCookie = false } = {}) {
+export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT, 'data'), model = null, password = 'kestrel-demo', ingestToken = '', secureCookie = false, openDemo = false, address = req => req.socket.remoteAddress } = {}) {
   const db = await openDb(databaseUrl, schema), company = loadCompany(dataDir), connectors = fileConnectors(dataDir);
   const json = f => JSON.parse(fs.readFileSync(path.join(dataDir, f), 'utf8'));
   const saved = json('examples.json'), golden = json('quality.json');
   await seedUsers(db, company.users, password);
 
   // Changes to the records run one at a time, so the search index always matches the database.
-  let brain, lastPull = '', queue = Promise.resolve();
+  let brain, stamp, lastPull = '', queue = Promise.resolve();
   const oneAtATime = work => { const run = queue.then(work); queue = run.catch(() => {}); return run; };
   const sync = (userId, { onlyIfChanged = false } = {}) => oneAtATime(async () => {
     const pulled = pullAll(connectors), print = sha(JSON.stringify(pulled));
@@ -32,10 +32,29 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
     brain = createBrain(await loadRaw(db, company));
     await audit(db, userId, 'sync', results);
     lastPull = results.some(r => r.error) ? '' : print;
+    stamp = await version();
   });
-  await sync(null);
 
-  const loginLimit = limiter(10, 60e3), askLimit = limiter(20, 60e3);
+  // The open demo has no passwords, starts over each day (UTC), and may run as several copies of this server at once.
+  const version = async () => openDemo ? JSON.stringify(await db.get('SELECT count(*), max(updated_at) FROM {source_rows}')) : '';
+  const keepUp = async () => { if (await version() !== stamp) await oneAtATime(async () => { const v = await version(); if (v !== stamp) { brain = createBrain(await loadRaw(db, company)); stamp = v; } }); };
+  const startDay = async () => {
+    const started = t => t.get("SELECT 1 FROM {audit} WHERE action = 'demo reset' AND at >= date_trunc('day', now(), 'UTC')");
+    if (await started(db)) return;
+    const mine = await db.transaction(async t => {
+      await t.all("SELECT pg_advisory_xact_lock(hashtext('throughline day'))");
+      if (await started(t)) return false;
+      for (const table of ['conversations', 'saved_answers', 'finding_state', 'audit', 'sync_runs']) await t.all(`DELETE FROM {${table}}`);
+      await t.all("DELETE FROM {source_rows} WHERE origin <> 'pull'");
+      await t.all('DELETE FROM {users} WHERE NOT (id = ANY($1))', company.users.map(u => u.id));
+      await audit(t, null, 'demo reset', {});
+      return true;
+    });
+    if (mine) await sync(null);
+  };
+  if (openDemo) { await startDay(); if (!brain) await keepUp(); } else await sync(null);
+
+  const loginLimit = limiter(10, 60e3), askLimit = limiter(20, 60e3), changeLimit = limiter(60, 60e3);
   const exec = user => { if (!user.groups.includes('exec')) throw fail(403, 'Only leadership can do this.'); };
 
   const findings = async user => {
@@ -52,17 +71,29 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
     return { ...c, messages: await db.all('SELECT id, role, content, meta FROM {messages} WHERE conversation_id = $1 ORDER BY id', id) };
   };
 
+  const signIn = (res, token) => { res.setHeader('Set-Cookie', cookie(token, secureCookie)); return { ok: true }; };
+  const noPasswords = () => { if (openDemo) throw fail(403, 'Passwords are turned off in the public demo.'); };
+
   // [method, pattern, handler, isPublic]
   const routes = [
     ['GET', /^\/api\/health$/, () => ({ ok: true, records: brain.records.length }), true],
-    ['GET', /^\/api\/login$/, async () => ({ company: company.name, users: demoFirst(await db.all('SELECT id, name, title FROM {users} WHERE NOT disabled ORDER BY added, id')) }), true],
+    ['GET', /^\/api\/login$/, async () => (openDemo ? { open: true, company: company.name, users: company.users.map(({ id, name, title }) => ({ id, name, title })) }
+      : { company: company.name, users: demoFirst(await db.all('SELECT id, name, title FROM {users} WHERE NOT disabled ORDER BY added, id')) }), true],
     ['POST', /^\/api\/login$/, async ({ body, req, res }) => {
-      if (!loginLimit(req.socket.remoteAddress)) throw fail(429, 'Too many tries. Wait a minute.');
+      noPasswords();
+      if (!loginLimit(address(req))) throw fail(429, 'Too many tries. Wait a minute.');
       const token = await login(db, String(body.user || ''), String(body.password || ''));
       await audit(db, null, token ? 'login' : 'login failed', { user: String(body.user || '').slice(0, 60) });
       if (!token) throw fail(401, 'Wrong name or password.');
-      res.setHeader('Set-Cookie', cookie(token, secureCookie));
-      return { ok: true };
+      return signIn(res, token);
+    }, true],
+    ['POST', /^\/api\/demo$/, async ({ body, req, res }) => {
+      if (!openDemo) throw fail(404, 'No such endpoint.');
+      if (!loginLimit(address(req))) throw fail(429, 'Too many tries. Wait a minute.');
+      const person = company.users.find(u => u.id === body.user) || missing();
+      await startDay();
+      await audit(db, null, 'login', { user: person.id });
+      return signIn(res, await openSession(db, person.id));
     }, true],
     ['POST', /^\/api\/logout$/, async ({ req, res }) => { await logout(db, req); res.setHeader('Set-Cookie', cookie('', secureCookie)); return { ok: true }; }],
     ['POST', /^\/api\/ingest$/, ({ req, body }) => {
@@ -74,7 +105,7 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
     }, true],
 
     ['GET', /^\/api\/me$/, async ({ user }) => ({
-      mode: 'server', claude: Boolean(model), company: company.name, asOf: brain.asOf, user, counts: brain.counts(user), examples: suggestions(user, company.users, saved, golden),
+      mode: 'server', open: openDemo, claude: Boolean(model), company: company.name, asOf: brain.asOf, user, counts: brain.counts(user), examples: suggestions(user, company.users, saved, golden),
       openFindings: (await findings(user)).filter(f => !f.handled).length
     })],
     ['GET', /^\/api\/overview$/, async ({ user }) => overview(brain, user, await findings(user))],
@@ -100,6 +131,7 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
       const title = String(body.title || '').replaceAll('\0', '').trim().slice(0, 140), text = String(body.text || '').replaceAll('\0', '').trim();
       if (!title || !text) throw fail(400, 'Add a title and some text.');
       if (text.length > 200000) throw fail(413, 'That document is too long. The limit is 200,000 characters.');
+      if (openDemo && (await db.get("SELECT count(*) FROM {source_rows} WHERE origin <> 'pull'")).count >= 100) throw fail(429, 'The demo has taken all the documents it can today. It starts over tomorrow.');
       const groups = body.groups === 'all' ? 'all' : user.groups[0];
       const id = 'DOC-' + crypto.randomInt(100000, 1000000);
       await ingest('docs', { documents: [{ meta: { id, title, date: company.asOf, groups, status: 'current' }, body: text }] }, 'upload', user.id);
@@ -152,6 +184,7 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
       return team();
     }],
     ['POST', /^\/api\/password$/, async ({ user, body }) => {
+      noPasswords();
       notDemo(user.id);
       if (!loginLimit('password ' + user.id)) throw fail(429, 'Too many tries. Wait a minute.');
       const now = await db.get('SELECT password FROM {users} WHERE id = $1', user.id), next = String(body.next || '');
@@ -180,13 +213,14 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
       catch (e) { throw e.code && !e.code.startsWith('22') ? e : fail(400, 'Those rows could not be read: ' + e.message); }   // database errors carry a code, class 22 means bad data
     });
     brain = next;
+    stamp = await version();
     return count;
   });
 
   async function answer({ user, body, res, req }) {
     const question = String(body.question || '').replaceAll('\0', '').trim();
     if (!question || question.length > 2000) throw fail(400, 'Ask a question of up to 2,000 characters.');
-    if (!askLimit(user.id)) throw fail(429, 'Too many questions at once. Wait a minute.');
+    if (!askLimit(openDemo ? address(req) : user.id)) throw fail(429, 'Too many questions at once. Wait a minute.');
     const chosen = [body.sources || []].flat();
     if (!chosen.every(s => SYSTEMS.includes(s))) throw fail(400, 'Unknown system.');
     const reader = chosen.length && chosen.length < SYSTEMS.length ? { ...user, sources: chosen } : user;
@@ -239,6 +273,7 @@ export async function createApp({ databaseUrl, schema, dataDir = path.join(ROOT,
       if (!route) throw fail(404, 'No such endpoint.');
       const user = await currentUser(db, req);
       if (!route[3] && !user) throw fail(401, 'Sign in first.');
+      if (openDemo && user) { if (req.method !== 'GET' && !changeLimit(address(req))) throw fail(429, 'Too many changes at once. Wait a minute.'); await keepUp(); }
       const body = req.method === 'POST' ? await readBody(req) : {};
       const args = url.pathname.match(route[1]).slice(1).map(decodeURIComponent);
       const result = await route[2]({ req, res, url, user, body, args });
