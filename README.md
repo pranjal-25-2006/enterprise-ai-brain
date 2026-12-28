@@ -4,6 +4,8 @@ An enterprise AI brain. Ask a question in plain words and get one answer drawn f
 
 The company in the demo, Kestrel Flow Systems, is made up, and so are all its people, records and figures.
 
+**[Try it live](https://throughline-brain.vercel.app)**: pick a person and walk in, no password. The data is wiped and made again each day.
+
 ![The Throughline dashboard: $819.8K of business needs a decision, with charts for deliveries and unpaid invoices](docs/overview.png)
 
 | Ask, with a source for every fact | Issues found by comparing the systems |
