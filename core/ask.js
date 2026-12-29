@@ -82,6 +82,8 @@ function refersBack(brain, question) {
 }
 
 export async function* ask({ brain, company, user, question, history = [], model, saved = [] }) {
+  const asked = question;
+  question = brain.spell(user, question);
   // A follow-up is read together with the last question that stood on its own.
   const topic = refersBack(brain, question) ? history.filter(m => m.role === 'user' && !refersBack(brain, m.content)).at(-1)?.content || '' : '';
   const evidence = brain.gather(user, `${question} ${topic}`.trim());
@@ -90,7 +92,7 @@ export async function* ask({ brain, company, user, question, history = [], model
   yield { type: 'evidence', records: evidence.records.map(slim), signals: evidence.signals.map(s => s.title) };
 
   let text = '', mode = 'built-in', note = '';
-  const example = !history.length && !user.sources && saved.find(s => s.question === question && s.user === user.id);
+  const example = !history.length && !user.sources && saved.find(s => s.question === asked && s.user === user.id);
   if (model) {
     const queue = [];
     let wake = () => {};

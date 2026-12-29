@@ -42,5 +42,13 @@
   {"user": "maya", "question": "How many deals did we win?", "needs": ["D-104", "D-109", "D-121"], "says": ["3 "], "later": true},
   {"user": "tom", "question": "Which warranty covers bearings?", "needs": ["DOC-09.1"], "says": ["6 months"], "later": true},
   {"user": "dev", "question": "What is our tax rate?", "needs": [], "says": ["can't find"], "later": true},
-  {"user": "ines", "question": "What does Brightwater owe us?", "needs": [], "says": ["can't see any invoices"], "later": true}
+  {"user": "ines", "question": "What does Brightwater owe us?", "needs": [], "says": ["can't see any invoices"], "later": true},
+  {"user": "tom", "question": "Who is the contact at Brightwater?", "needs": ["ACC-01"], "says": ["Helen Marsh"]},
+  {"user": "tom", "question": "What's my total pipeline?", "needs": ["D-112", "D-118"], "says": ["$916,000"]},
+  {"user": "dev", "question": "What is the biggest invoice?", "needs": ["INV-3251"], "says": ["INV-3251", "$86,400"]},
+  {"user": "ines", "question": "Which orders need KX-400?", "needs": ["SO-2051", "SO-2058"], "says": ["SO-2051", "SO-2058"]},
+  {"user": "ines", "question": "When does the Corvane quote expire?", "needs": ["EM-02"], "says": ["31 December 2026"]},
+  {"user": "maya", "question": "Who approves a 15% discount?", "needs": ["DOC-01.1"], "says": ["finance director"]},
+  {"user": "tom", "question": "How long is the warranty on bearings?", "needs": ["DOC-09.1"], "says": ["6 months"]},
+  {"user": "dev", "question": "How late is Linden?", "needs": ["INV-3296"], "says": ["8 days"]}
 ]

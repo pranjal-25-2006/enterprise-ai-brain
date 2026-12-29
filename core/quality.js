@@ -5,7 +5,7 @@ import { compose } from './compose.js';
 export function evaluate(brain, users, golden) {
   const cases = golden.map(g => {
     const user = users.find(u => u.id === g.user);
-    const evidence = brain.gather(user, g.question), got = evidence.records.map(r => r.id), answer = compose(brain, user, g.question, evidence);
+    const question = brain.spell(user, g.question), evidence = brain.gather(user, question), got = evidence.records.map(r => r.id), answer = compose(brain, user, question, evidence);
     const found = g.needs.filter(id => got.includes(id));
     return { question: g.question, user: user.name, needs: g.needs, missing: g.needs.filter(id => !found.includes(id)), unsaid: g.says.filter(x => !answer.includes(x)), found: found.length, read: got.length };
   });

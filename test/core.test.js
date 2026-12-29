@@ -62,6 +62,32 @@ test('without a model, it says when it does not know', async () => {
   assert.ok(!(await say('tom', 'What is the salary range for account executives?')).includes('84,000'));
 });
 
+test('without a model, fields, lists, totals and rules are answered directly', async () => {
+  const cases = [
+    ['tom', 'Who is the contact at Brightwater?', /^The contact at Brightwater Utilities is Helen Marsh/],
+    ['tom', "What's my total pipeline?", /\$916,000/],
+    ['maya', 'Which deals are worth more than $100k?', /Castellan line upgrade.*Aldine clean room/s],
+    ['dev', 'What is the biggest invoice?', /^The largest is INV-3251/],
+    ['dev', 'How many invoices are late?', /^2 overdue invoices/],
+    ['ines', 'Which orders need KX-400?', /^SO-2051 .*SO-2058/],
+    ['ines', 'What is the earliest promised order?', /^The earliest is SO-2060/],
+    ['maya', 'Who approves a 15% discount?', /^From 12% to 20% needs written approval from the finance director/],
+    ['maya', 'What will the late Brightwater order cost us?', /\$7,056/],
+    ['tom', 'Which service plans expire next year?', /Tarn Valley Dairy.*Norvale|Norvale.*Tarn Valley Dairy/s],
+    ['tom', 'When does the Brigthwater service plan end?', /30 June 2027/]
+  ];
+  for (const [user, question, want] of cases) assert.match((await last({ user: users[user], question })).text, want, question);
+});
+
+test('without a model, a suspected fraud email is never quoted as the answer', async () => {
+  const flagged = brain.records.find(r => r.id === 'EM-09');
+  for (const question of ['Should I pay the new Halden Seals bank account?', 'What are the new bank details for Halden Seals?', 'Did Halden really change banks?']) {
+    const { text } = await last({ user: users.dev, question });
+    assert.match(text, /pretends to be Halden Seals/, question);
+    assert.ok(!text.includes(`${flagged.fields.from.replace(/ <.*/, '')} wrote on`), question);
+  }
+});
+
 test('restricted files stay restricted', () => {
   assert.equal(brain.record(users.tom, 'DOC-11.1'), null);
   assert.equal(brain.record(users.tom, 'INV-3251'), null);

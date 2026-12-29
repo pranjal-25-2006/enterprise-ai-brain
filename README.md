@@ -56,7 +56,9 @@ Push API    ─┘  15 min               cross-system rules         answer engin
 | Company matching | `core/entities.js` | Knows that `BRIGHTWATER UTIL. LTD` in the ERP is Brightwater Utilities in the CRM |
 | Search | `core/text.js`, `core/brain.js` | BM25 with stemming and business synonyms, boosted by company and record links |
 | Findings | `core/signals.js` | Nine rules, such as supplier delays, credit holds, price errors and lookalike email domains. Limits are read from the policy documents |
-| Answers | `core/compose.js` | Works out what kind of question it is, reads the facts from the records or quotes the sentences that answer it, and says so when nothing does |
+| Answers | `core/compose.js` | Works out what kind of question it is, picks one of the two parts below, and says so when nothing answers it |
+| Facts | `core/facts.js` | Answers who, when, how much, how many, which ones, the largest and the total straight from the records. It answers only when it can account for every meaningful word of the question |
+| Quotes | `core/passages.js` | Finds the sentence that answers a question about rules, reasons or what someone wrote. An email flagged as possible fraud is never quoted |
 | Dashboard | `core/overview.js`, `public/charts.js` | Counts deals, deliveries, unpaid invoices and stock from the records this person can read |
 | Optional Claude answers | `core/ask.js`, `server/model.js` | Gives Claude the evidence and three read-only tools, and removes any citation to a record it did not read |
 | Database | `server/db.js` | Source rows, sign-ins, conversations, handled findings and the audit log |
@@ -103,7 +105,7 @@ TEST_DATABASE_URL=postgresql://... npm test
 
 The tests create their own schemas in that database and drop them afterwards. They cover the findings, permissions, sync, restarts, uploads, ingestion, the built-in answers and the Claude tool loop.
 
-`data/quality.json` holds 44 questions with the facts each answer must state. The built-in engine gets 43 right, but it was improved after seeing them. On questions written after the engine, before any fix, it got 10 of 16 and then, after improvements, 9 of 12. Expect about that on new questions.
+`data/quality.json` holds 52 questions with the facts each answer must state. The built-in engine gets all of them right, but it was improved after seeing them. A fairer figure comes from 45 questions written after the engine and scored once, before any fix: 37 right. The version before it got 24 of the same 45. Expect about four in five on new questions about this data, so check the sources.
 
 ## The public demo on Vercel
 
